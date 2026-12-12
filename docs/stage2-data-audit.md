@@ -1,5 +1,9 @@
 # Stage 2 public dataset audit
 
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/stage2_metadata_audit.ipynb)
+
+Click **Run all** in a CPU runtime. Send the dataset summaries and the final receipt shown in the output.
+
 The first pass checks source metadata and writes CSV manifests, a summary, and a checksum receipt into `colony-count-review/stage2/` in the marked Google Drive folder.
 
 | Dataset | First pass | Follow-up |
