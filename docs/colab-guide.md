@@ -4,7 +4,7 @@ Use a managed **CPU** runtime. The test writes only a small synthetic file and a
 
 Use the same Google account in both sessions. A collaborator can add the shared `colony-count-review` folder as a shortcut directly under **My Drive**. The owner can use the original folder under **My Drive → Research**. The runner accepts either location when it contains the workspace marker. Keep the marker folder in place.
 
-1. [Open the GitHub notebook in Colab](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) and click **Run all** in a CPU runtime. Authorize Drive if prompted. The notebook fetches the pinned preflight script from GitHub and creates a run ID automatically.
+1. [Open the GitHub notebook in Colab](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) Set the job to `drive_preflight` if repeating Stage 1, then click **Run all** in a CPU runtime. Authorize Drive if prompted. The notebook fetches the pinned preflight script from GitHub and creates a run ID automatically.
 2. Wait for `write_verified`. Open a fresh CPU runtime and click **Run all** again. The notebook finds the verified write receipt in Drive and restores the same payload.
 3. Send the final notebook output to the project maintainer. The expected result is `restore_verified`, with a matching checksum and a different session ID.
 

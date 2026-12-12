@@ -8,13 +8,12 @@ Can a colony counter flag large counting errors on unfamiliar plate images? The 
 
 Stage 2 starts with the [public dataset metadata audit](docs/stage2-data-audit.md).
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/stage2_metadata_audit.ipynb)
 
 Stage 1 provides a Colab runner and a private Google Drive preflight. The preflight uses a synthetic payload. See [the Colab guide](docs/colab-guide.md) for the two-session check.
 
 ## Project layout
 
-- `notebooks/colab_runner.ipynb` runs the setup check.
+- `notebooks/colab_runner.ipynb` runs all Colab jobs and defaults to the Stage 2 metadata audit.
 - `scripts/drive_preflight.py` writes and verifies run receipts.
 - `tests/` covers a successful restore, mismatches and failed writes.
 - `data/README.md` lists the planned dataset roles.
