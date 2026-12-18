@@ -112,7 +112,7 @@ def checkpoint(run, unit, identity, work):
     return rows
 
 
-def agar_shard(shard):
+def agar_shard(shard, inspect=inspect_image):
     import pyarrow.parquet as pq
 
     path = shard["path"]
@@ -125,22 +125,22 @@ def agar_shard(shard):
             for batch in reader.iter_batches(batch_size=8, columns=["image_id", "image"]):
                 for item in batch.to_pylist():
                     name = f"{item['image_id']}.jpg"
-                    rows.append(inspect_image(item["image"]["bytes"], name))
+                    rows.append(inspect(item["image"]["bytes"], name))
     return rows
 
 
-def adbc_batch(entries):
+def adbc_batch(entries, inspect=inspect_image):
     from concurrent.futures import ThreadPoolExecutor
 
     def read(entry):
         raw, _ = download(entry["download_url"], entry["computed_md5"], entry["size"])
-        return inspect_image(raw, entry["name"])
+        return inspect(raw, entry["name"])
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         return list(pool.map(read, entries))
 
 
-def du_archive(name):
+def du_archive(name, inspect=inspect_image):
     size, checksum = DU_FILES[name]
     with tempfile.TemporaryDirectory() as tmp:
         archive = Path(tmp) / name
@@ -154,7 +154,7 @@ def du_archive(name):
                 for member in release.infolist():
                     path = Path(member.filename)
                     if not member.is_dir() and path.suffix.lower() in IMAGE_TYPES and "__MACOSX" not in path.parts:
-                        rows.append(inspect_image(release.read(member), path.name))
+                        rows.append(inspect(release.read(member), path.name))
                 return rows
 
             rows = []
