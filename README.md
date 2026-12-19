@@ -6,14 +6,15 @@ Can a colony counter flag large counting errors on unfamiliar plate images? The 
 
 ## Status
 
-The frozen split is ready for [AGAR development-image staging](docs/colab-guide.md#stage-agar-development-images) before the model pilot.
+The staged AGAR development images are ready for the [one-epoch GPU pilot](docs/colab-guide.md#run-the-agar-gpu-pilot).
 
 
 Stage 1 provides a Colab runner and a private Google Drive preflight. The preflight uses a synthetic payload. See [the Colab guide](docs/colab-guide.md) for the two-session check.
 
 ## Project layout
 
-- `notebooks/colab_runner.ipynb` runs all Colab jobs and defaults to AGAR staging.
+- `notebooks/colab_runner.ipynb` runs all Colab jobs and defaults to the AGAR GPU pilot.
+- `scripts/pilot_agar_gpu.py` runs the small count model and verifies recovery from Drive.
 - `scripts/stage_agar_development.py` stages and verifies the frozen AGAR images.
 - `scripts/drive_preflight.py` writes and verifies run receipts.
 - `scripts/finalize_dataset_splits.py` screens potential duplicates, groups related images and prepares dataset roles.
