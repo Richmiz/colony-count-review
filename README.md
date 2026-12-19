@@ -6,14 +6,15 @@ Can a colony counter flag large counting errors on unfamiliar plate images? The 
 
 ## Status
 
-Stage 2 prepares the [public dataset split manifest](docs/stage2-data-audit.md) from the completed metadata and image audits.
+The frozen split is ready for [AGAR development-image staging](docs/colab-guide.md#stage-agar-development-images) before the model pilot.
 
 
 Stage 1 provides a Colab runner and a private Google Drive preflight. The preflight uses a synthetic payload. See [the Colab guide](docs/colab-guide.md) for the two-session check.
 
 ## Project layout
 
-- `notebooks/colab_runner.ipynb` runs all Colab jobs and defaults to Stage 2 split finalization.
+- `notebooks/colab_runner.ipynb` runs all Colab jobs and defaults to AGAR staging.
+- `scripts/stage_agar_development.py` stages and verifies the frozen AGAR images.
 - `scripts/drive_preflight.py` writes and verifies run receipts.
 - `scripts/finalize_dataset_splits.py` screens potential duplicates, groups related images and prepares dataset roles.
 - `tests/` covers storage and dataset-grouping checks.
