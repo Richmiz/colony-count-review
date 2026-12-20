@@ -22,8 +22,17 @@ If interrupted, rerun the same job. It checks and reuses completed shard receipt
 
 ## Run the AGAR GPU pilot
 
-Open the same GitHub notebook with a **GPU** runtime. `pilot_agar_gpu` is selected by default. Sign in with the account that can edit the restricted project folder and click **Run all**.
+To repeat the original small-counter pilot, open the same GitHub notebook with a **GPU** runtime and select `pilot_agar_gpu`. Sign in with the account that can edit the restricted project folder and click **Run all**.
 
 The pilot uses 256 frozen AGAR training images and 96 AGAR model-selection images. It runs one epoch with a small whole-image count model, measures its mean absolute count error alongside a training-median baseline, and records the GPU and elapsed training and evaluation time. The small sample and short run are intended to check execution and recovery. Calibration and external tests are reserved for later stages.
 
 The job verifies a Drive write before training. It saves the configuration and selected images, model and optimizer state, predictions and metrics in a restricted `colab-runs/agar-gpu-pilot-…` folder. A successful run prints `agar_gpu_pilot_verified` after downloading the checkpoint, loading it into a fresh model and optimizer, and verifying the completion receipt. A rerun restores the same saved epoch. If a save fails, keep the runtime active so a rerun can retry the completed local epoch upload.
+
+## ResNet-18 baseline
+
+1. Run the default `resnet_recovery` job on a GPU. Wait for `pilot_verified`, which follows verification of the epoch checkpoint and 16 saved predictions on Drive. If a save fails, keep the runtime active.
+2. Use a fresh Colab VM with the same GPU type and software versions. Run the same job. It checks the VM boot ID and replays all 16 selection images, comparing filenames, references, predicted counts and four-view standard deviations exactly. Look for `pilot_restore_verified`.
+3. Select `resnet_early_check` in the same notebook. It starts the 12-epoch baseline schedule, trains one epoch on 10,180 AGAR images, saves the checkpoint, and compares predictions on all 1,640 model-selection images. The report gives mean absolute error overall and by capture condition for ResNet-18, the training median, and a fixed classical local-contrast blob counter. The classical method counts components inside a central ellipse using a fixed contrast and area range. The per-image CSV supports paired error inspection. The job stops at `resnet_early_review_verified`.
+4. Review the overall errors, bright-image results and largest individual misses before choosing `resnet_continue`. Continuation restores the saved baseline epoch and requires a verified early report. The full job selects its checkpoint by selection MAE and ends before calibration.
+
+This baseline learns from whole-plate counts. The planned main counter uses annotated colony locations. Neither job here scores the external test sets.
