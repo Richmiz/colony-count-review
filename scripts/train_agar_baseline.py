@@ -1,4 +1,4 @@
-"""Train the whole-image ResNet-18 baseline on the frozen AGAR development split."""
+"""Train the whole-image baseline or location counter on the frozen AGAR development split."""
 
 import csv
 import hashlib
@@ -32,7 +32,7 @@ CONFIG = {
 STAGE_RECEIPT_SHA = "819d3906a9a14310a38dc3bd85d37ff4b11fb4b159130220f34aa586f796fadb"
 
 
-def build_datasets(inputs, stage, pilot):
+def build_datasets(inputs, stage, pilot, location=False):
     import numpy as np
     import torch
     from PIL import Image, ImageOps
@@ -49,9 +49,17 @@ def build_datasets(inputs, stage, pilot):
     with (inputs / "split-manifest.csv").open(encoding="utf-8", newline="") as source:
         rows = list(csv.DictReader(source))
 
+    if location:
+        from agar_location import training_points, target_map
+        points = training_points([r for r in rows if r["role"] == "agar_train"])
+    else:
+        points = {}
+
     class Plates(Dataset):
         def __init__(self, records):
             self.records = records
+            self.count_only = sorted(r["filename"] for r in records
+                                     if r["filename"] in points and points[r["filename"]][1] is None)
 
         def __len__(self):
             return len(self.records)
@@ -63,11 +71,12 @@ def build_datasets(inputs, stage, pilot):
             if hashlib.sha256(raw).hexdigest() != selected[name]:
                 raise ValueError(f"Staged image failed checksum verification: {name}")
             with Image.open(io.BytesIO(raw)) as original:
+                extra = target_map(points[name], original) if name in points else ()
                 image = ImageOps.exif_transpose(original).convert("RGB")
                 image = ImageOps.pad(image, (CONFIG["image_size"],) * 2, Image.Resampling.BILINEAR,
                                      color=(128, 128, 128))
                 values = np.asarray(image).copy()
-            return torch.from_numpy(values).permute(2, 0, 1), float(row["reference_count"]), name
+            return (torch.from_numpy(values).permute(2, 0, 1), float(row["reference_count"]), name, *extra)
 
     datasets = {}
     for role, count in ROLE_COUNTS.items():
@@ -223,7 +232,9 @@ def early_performance(api, folder, job, identity, current, datasets):
     return report
 
 
-def run_colab(my_drive, source_hashes, *, pilot=True, resume=False):
+def run_colab(my_drive, source_hashes, *, pilot=True, resume=False, location=False):
+    if location and (pilot or not resume):
+        raise ValueError("The location counter uses a single resumable full job.")
     import google.auth
     from googleapiclient.discovery import build
 
@@ -250,9 +261,21 @@ def run_colab(my_drive, source_hashes, *, pilot=True, resume=False):
     verify_remote(api, runs_id, probe)
     quota = api.about().get(fields="storageQuota(limit,usage)").execute()["storageQuota"]
 
-    datasets = build_datasets(inputs, runs / "agar-development-v1", pilot)
+    datasets = build_datasets(inputs, runs / "agar-development-v1", pilot, location)
+    config = CONFIG.copy()
+    if location:
+        import agar_location
+        if agar_location.SIDE != CONFIG["image_size"] or not quota.get("limit"):
+            raise ValueError("Check training geometry and Drive quota before training.")
+        config.pop("early_review_epoch")
+        config.update(study_role="main counter", architecture="location_cnn_v1",
+                      target="microbe box centers", stride=agar_location.STRIDE,
+                      objective="Poisson total and conditional multinomial locations",
+                      annotations_sha256=agar_location.COCO_SHA,
+                      count_only=datasets["agar_train"].count_only)
+        print(f"Location training: {len(config['count_only'])} count-only plates.", flush=True)
     identity = {
-        "mode": "pilot" if pilot else "full", "config": CONFIG, "sources": source_hashes,
+        "mode": "pilot" if pilot else "full", "config": config, "sources": source_hashes,
         "split_receipt": FROZEN_RECEIPT_SHA, "staging_receipt": STAGE_RECEIPT_SHA,
         "python": platform.python_version(), "torch": str(torch.__version__),
         "opencv": cv2.__version__, "torchvision": str(torchvision.__version__), "pillow": PIL.__version__,
@@ -262,7 +285,7 @@ def run_colab(my_drive, source_hashes, *, pilot=True, resume=False):
     session = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     if not session:
         raise RuntimeError("Cannot identify this runtime.")
-    if not pilot:
+    if not pilot and not location:
         pilot_identity = {**identity, "mode": "pilot"}
         pilot_digest = hashlib.sha256(json.dumps(pilot_identity, sort_keys=True).encode()).hexdigest()
         prior_job = runs / f"agar-baseline-pilot-{pilot_digest[:16]}"
@@ -282,7 +305,8 @@ def run_colab(my_drive, source_hashes, *, pilot=True, resume=False):
         else:
             raise RuntimeError("Complete the matching GPU pilot and fresh-runtime restore first.")
 
-    job = runs / f"agar-baseline-{identity['mode']}-{digest[:16]}"
+    status = "location_verified" if location else "baseline_verified"
+    job = runs / "agar-location-v1" if location else runs / f"agar-baseline-{identity['mode']}-{digest[:16]}"
     job.mkdir(exist_ok=True)
     for _ in range(18):
         target = runs_child(api, runs_id, job.name)
@@ -294,20 +318,39 @@ def run_colab(my_drive, source_hashes, *, pilot=True, resume=False):
     permissions = api.permissions().list(fileId=target["id"], fields="nextPageToken,permissions(type)").execute()
     if permissions.get("nextPageToken") or any(p["type"] in {"anyone", "domain"} for p in permissions["permissions"]):
         raise PermissionError("The training directory must have restricted access.")
+    if location:
+        # Keep a single job across runtimes and reject silent protocol changes.
+        from agar_checkpoint import remote_hash_matches
+        lock = job / "protocol.json"
+        if not lock.exists():
+            if runs_child(api, target["id"], lock.name) or any(job.glob("*-receipt.json")):
+                raise RuntimeError("Existing protocol is not visible on this mount.")
+            save_json(lock, identity)
+        if read_json(lock) != identity:
+            raise ValueError("Location protocol or runtime changed. Restore the matching environment.")
+        remote_hash_matches(api, target["id"], lock, sha_record(lock))
+        from stage_agar_development import drive_files
+        remote = drive_files(api, f"'{target['id']}' in parents")
+        receipts = {f["name"] for f in remote if f["name"].endswith("-receipt.json")}
+        if receipts != {p.name for p in job.glob("*-receipt.json")}:
+            raise OSError("Drive receipts are out of sync. Preserve this run and reconnect Drive.")
     for path in sorted(job.glob("complete-*-receipt.json")):
         verify_receipt(api, target["id"], job, path, identity)
-        print(f"baseline_verified: {job.name}. Existing artifacts passed read-back.")
+        print(f"{status}: {job.name}. Existing artifacts passed read-back.")
         return
 
     torch.use_deterministic_algorithms(True)
     torch.backends.cudnn.benchmark = False
     random.seed(CONFIG["seed"])
     torch.manual_seed(CONFIG["seed"])
-    model = torchvision.models.resnet18(weights=None, num_classes=1).cuda()
+    model = (agar_location.LocationCounter() if location else
+             torchvision.models.resnet18(weights=None, num_classes=1)).cuda()
     optimizer = torch.optim.AdamW(model.parameters(), lr=CONFIG["learning_rate"], weight_decay=CONFIG["weight_decay"])
     epochs = 1 if pilot else CONFIG["epochs"]
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
     current = latest_verified(api, target["id"], job, identity)
+    if location and any(n.startswith("epoch-") for n in receipts) and not current:
+        raise OSError("No matching verified location checkpoint. Refusing to start over.")
     history = []
     if current:
         state = torch.load(artifact(job, current, "state.pt"), map_location="cpu", weights_only=True)
@@ -343,7 +386,7 @@ def run_colab(my_drive, source_hashes, *, pilot=True, resume=False):
         if available < required:
             raise OSError("Drive cannot preserve the remaining immutable checkpoints and final model.")
 
-    if not pilot and resume:
+    if not pilot and resume and not location:
         if not history:
             raise RuntimeError("Run the epoch-one performance check before resuming the baseline.")
         for path in sorted(job.glob("early-review-*-receipt.json")):
@@ -356,7 +399,10 @@ def run_colab(my_drive, source_hashes, *, pilot=True, resume=False):
             raise RuntimeError("A verified epoch-one performance report is required to resume.")
     stop_epoch = epochs if pilot or resume else CONFIG["early_review_epoch"]
     for epoch in range(len(history) + 1, stop_epoch + 1):
-        loss = training_epoch(model, optimizer, loader(datasets["agar_train"], epoch))
+        print(f"Training epoch {epoch}/{epochs}", flush=True)
+        batches = loader(datasets["agar_train"], epoch)
+        loss = (agar_location.train_epoch(model, optimizer, batches, image_tensor) if location
+                else training_epoch(model, optimizer, batches))
         selected = predictions(model, loader(datasets["agar_model_selection"]))
         mae = sum(abs(r["predicted_count"] - r["reference_count"]) for r in selected) / len(selected)
         history.append({"epoch": epoch, "train_loss": loss, "selection_mae": mae})
@@ -414,4 +460,4 @@ def run_colab(my_drive, source_hashes, *, pilot=True, resume=False):
             "protocol": identity, "selection": report, "recovery": current, "selected": best}),
     }, epochs)
     print(json.dumps(report, indent=2))
-    print(f"baseline_verified: {job.name}. Review selection results before calibration.")
+    print(f"{status}: {job.name}. Review selection results before calibration.")
