@@ -6,7 +6,7 @@ Can a colony counter flag large counting errors on unfamiliar plate images? The 
 
 ## Status
 
-The default job verifies fresh-runtime recovery for the ResNet-18 whole-image baseline. The subsequent early performance check uses the full frozen AGAR training and model-selection sets. The study design assigns colony-location supervision to the main counter. [Colab instructions](docs/colab-guide.md#resnet-18-baseline)
+The default job `location_train` trains or resumes the main colony-location counter on a T4 GPU. ResNet-18 is the completed whole-image baseline. Calibration and external evaluation remain separate. [Colab instructions](docs/colab-guide.md#main-colony-location-counter)
 
 
 Stage 1 provides a Colab runner and a private Google Drive preflight. The preflight uses a synthetic payload. See [the Colab guide](docs/colab-guide.md) for the two-session check.

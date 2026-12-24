@@ -1,3 +1,15 @@
+# Main colony-location counter
+
+Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a T4 GPU, leave `location_train` selected and use **Run all**. Authorize the account with the restricted project folder. Run only one session at a time.
+
+The job verifies the frozen inputs and downloads the pinned AGAR COCO file (about 67 MB). Only training images supply spatial targets. Each microbial box center contributes one count to an 80 by 80 grid aligned with the padded 320 by 320 image. Overlapping centers accumulate. An invalid center makes the whole plate count-only. The protocol records these exceptions. A convolutional network predicts nonnegative cell counts with a Poisson total loss and a conditional spatial loss. Summing the cells gives the predicted plate count.
+
+Training uses the same 10,180 training plates, 12 epochs and four-view mean absolute error on 1,640 selection plates as the baseline. The lowest selection error wins, breaking ties by earliest epoch. This comparison changes both architecture and supervision. It cannot isolate the effect of locations alone. Calibration and external scoring stay closed.
+
+Private outputs go to `colab-runs/agar-location-v1/`. Each epoch saves a complete recovery checkpoint including the model, optimizer, schedule, random states, history, best epoch and configuration, plus selection predictions. Every selected epoch retains its own weights. Drive sizes and checksums must match before proceeding. After an interruption rerun the same job with matching software and GPU. Work after the last verified epoch can repeat. Preserve the session and investigate any save failure.
+
+The final job reloads the best checkpoint, checks selection error and publishes the counter, predictions and summary. Wait for `location_verified: agar-location-v1`. The earlier jobs below require explicit selection.
+
 # Colab and Drive verification
 
 Use a managed **CPU** runtime. The test writes only a small synthetic file and a JSON receipt under `My Drive/Research/colony-count-review/preflight/`.
@@ -30,9 +42,9 @@ The job verifies a Drive write before training. It saves the configuration and s
 
 ## ResNet-18 baseline
 
-1. Run the default `resnet_recovery` job on a GPU. Wait for `pilot_verified`, which follows verification of the epoch checkpoint and 16 saved predictions on Drive. If a save fails, keep the runtime active.
+1. Select the `resnet_recovery` job on a GPU. Wait for `pilot_verified`, which follows verification of the epoch checkpoint and 16 saved predictions on Drive. If a save fails, keep the runtime active.
 2. Use a fresh Colab VM with the same GPU type and software versions. Run the same job. It checks the VM boot ID and replays all 16 selection images, comparing filenames, references, predicted counts and four-view standard deviations exactly. Look for `pilot_restore_verified`.
 3. Select `resnet_early_check` in the same notebook. It starts the 12-epoch baseline schedule, trains one epoch on 10,180 AGAR images, saves the checkpoint, and compares predictions on all 1,640 model-selection images. The report gives mean absolute error overall and by capture condition for ResNet-18, the training median, and a fixed classical local-contrast blob counter. The classical method counts components inside a central ellipse using a fixed contrast and area range. The per-image CSV supports paired error inspection. The job stops at `resnet_early_review_verified`.
 4. Review the overall errors, bright-image results and largest individual misses before choosing `resnet_continue`. Continuation restores the saved baseline epoch and requires a verified early report. The full job selects its checkpoint by selection MAE and ends before calibration.
 
-This baseline learns from whole-plate counts. The planned main counter uses annotated colony locations. Neither job here scores the external test sets.
+This baseline learns from whole-plate counts. The main counter uses annotated colony locations. Neither job here scores the external test sets.
