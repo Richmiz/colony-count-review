@@ -320,8 +320,13 @@ def run_colab(my_drive, source_hashes, *, pilot=True, resume=False, location=Fal
         raise PermissionError("The training directory must have restricted access.")
     if location:
         # Keep a single job across runtimes and reject silent protocol changes.
-        from agar_checkpoint import remote_hash_matches
-        lock = job / "protocol.json"
+        from agar_checkpoint import location_protocol, remote_hash_matches
+        from stage_agar_development import drive_files
+        remote = drive_files(api, f"'{target['id']}' in parents")
+        original = job / "protocol.json"
+        if original.is_file():
+            remote_hash_matches(api, target["id"], original, sha_record(original))
+        lock = location_protocol(job, identity, [f["name"] for f in remote])
         if not lock.exists():
             if runs_child(api, target["id"], lock.name) or any(job.glob("*-receipt.json")):
                 raise RuntimeError("Existing protocol is not visible on this mount.")
@@ -329,7 +334,6 @@ def run_colab(my_drive, source_hashes, *, pilot=True, resume=False, location=Fal
         if read_json(lock) != identity:
             raise ValueError("Location protocol or runtime changed. Restore the matching environment.")
         remote_hash_matches(api, target["id"], lock, sha_record(lock))
-        from stage_agar_development import drive_files
         remote = drive_files(api, f"'{target['id']}' in parents")
         receipts = {f["name"] for f in remote if f["name"].endswith("-receipt.json")}
         if receipts != {p.name for p in job.glob("*-receipt.json")}:

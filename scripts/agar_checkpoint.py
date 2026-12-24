@@ -13,6 +13,44 @@ def runs_child(api, parent, name):
     return matches[0] if matches else None
 
 
+def location_protocol(run, identity, remote_names):
+    """Allow one fresh environment after the initial setup stopped before epoch one."""
+    original = run / "protocol.json"
+    fresh = run / "protocol-start.json"
+    names = [p.name for p in run.iterdir()]
+    for path in (original, fresh):
+        if (path.name in names) != (path.name in remote_names) or remote_names.count(path.name) > 1:
+            raise OSError("Protocol files disagree with Drive. Check the project mount.")
+    if fresh.exists():
+        lock = fresh
+    elif original.exists() and read_json(original) != identity:
+        if names != [original.name] or remote_names != [original.name]:
+            raise ValueError("Existing location artifacts detected. Preserve the original run and runtime.")
+        saved = read_json(original)
+        runtime = {"python", "torch", "opencv", "torchvision", "pillow", "cuda", "gpu"}
+        previous = {"git_commit": "a494a4c4a0dedbe5da034438921dab3d6c549c42"}
+        if saved["sources"] != previous and saved["sources"] != identity["sources"]:
+            raise ValueError("Unknown previous location code revision.")
+        for key in (saved.keys() | identity.keys()) - runtime - {"sources"}:
+            if saved.get(key) != identity.get(key):
+                raise ValueError(f"Frozen location protocol changed: {key}")
+        changes = {k: (saved.get(k), identity.get(k)) for k in sorted(runtime)
+                   if saved.get(k) != identity.get(k)}
+        print(f"No saved training artifacts. Runtime changes (previous, current): {changes}", flush=True)
+        lock = fresh
+    elif not original.exists() and (names or remote_names):
+        raise OSError("Missing location protocol in a nonempty run.")
+    else:
+        lock = original
+    if lock.exists():
+        saved = read_json(lock)
+        if saved != identity:
+            changes = {k: (saved.get(k), identity.get(k)) for k in saved.keys() | identity.keys()
+                       if saved.get(k) != identity.get(k)}
+            raise ValueError(f"Restore the saved location environment (saved, current): {changes}")
+    return lock
+
+
 def remote_hash_matches(api, parent, path, expected, *, wait=True):
     from time import sleep
 
