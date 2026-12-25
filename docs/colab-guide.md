@@ -1,3 +1,11 @@
+# Stage 5 external scoring and analysis
+
+Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4 GPU** (or L4/CPU), leave `score_external` selected and click **Run all**. Authorize the account with the restricted project folder.
+
+The job verifies `configs/protocol-v0.1.0.json`, the frozen split manifest, the pinned `location_cnn_v1` checkpoint, and the verified `agar-calibration-v1` bundle on Drive. It downloads ADBC (`369` plates from Figshare v3) and Du (`950` original plates from Zenodo `images.zip`, excluding `images_agu.zip`) into Colab temporary scratch space, verifies every image's SHA-256 against the frozen manifest, runs single-view and four-view inference, and computes matched-fraction (`10%` + curve), frozen-threshold transfer, and `2,000`-resample paired cluster-bootstrap results separately for each cohort.
+
+Private outputs go to `colab-runs/external-eval-v0.1.0/` (`adbc.csv`, `du.csv`, `results.json`, and `receipt.json`), with per-cohort checkpoints so an interrupted run does not repeat a completed cohort. Wait for `external_eval_verified: external-eval-v0.1.0`.
+
 # Stage 4c calibration and threshold freezing
 
 Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4 GPU** (or CPU), leave `calibrate` selected and click **Run all**. Authorize the account with the restricted project folder.
