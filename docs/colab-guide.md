@@ -1,3 +1,11 @@
+# Stage 4c calibration and threshold freezing
+
+Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4 GPU** (or CPU), leave `calibrate` selected and click **Run all**. Authorize the account with the restricted project folder.
+
+The job verifies the frozen split receipt, AGAR staging receipt, and the pinned `location_cnn_v1` checkpoint (`complete-5bd03f793fbe424dbe6f13a3d3c0515a-counter.pt`). It scores all **1,654** `agar_calibration` plates using the unmodified single-view count as the fixed prediction for every review rule, measures single-view vs. four-view inference time, compares stability rules against cheap image/count/entropy comparators (using 5-fold group-disjoint CV for fitted rules), selects the strongest cheap comparator, and freezes source cutoff thresholds at the `10%` review fraction.
+
+Private outputs go to `colab-runs/agar-calibration-v1/` (`calibration.csv`, `bundle.json`, and `receipt.json`). External datasets (**ADBC** and **Du**) are never read or scored. Wait for `calibration_verified: agar-calibration-v1`, then record the bundle hash in [docs/analysis-plan.md](analysis-plan.md) and tag `v0.1.0-protocol` before external scoring.
+
 # Main colony-location counter
 
 Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a T4 GPU, leave `location_train` selected and use **Run all**. Authorize the account with the restricted project folder. Run only one session at a time.
