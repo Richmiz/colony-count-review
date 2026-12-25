@@ -1,3 +1,11 @@
+# Phase 2 domain-generalizing ResNet-34 FPN counter
+
+Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on an **L4 or A100 GPU** (T4 also works), leave `fpn_v2_seed0` selected, and click **Run all**. Authorize the account with the restricted project folder.
+
+This job trains a `512 × 512` ImageNet-pretrained **ResNet-34 FPN** (`128 × 128` density grid) for `15` epochs on the exact same frozen `agar_train` (`10,180` plates) and selects the best checkpoint on `agar_model_selection` (`1,640` plates). Source-only domain augmentation (hue/color/channel permutation, blur, vignette, random zoom-out, and 2×2 mosaic stitching) teaches the counter to survive unfamiliar agar colors, lighting, and dense small colonies without touching `agar_calibration` or any external dataset. A local `/tmp` SSD cache accelerates epochs 2–15 after SHA-256 verification.
+
+Private outputs go to `colab-runs/agar-fpn-v2-seed0/` with per-epoch resumable recovery checkpoints. Wait for `fpn_v2_verified: agar-fpn-v2-seed0`. Optional ensemble members `fpn_v2_seed1` and `fpn_v2_seed2` can then be run in the same notebook for 3-model ensemble uncertainty.
+
 # Stage 5 external scoring and analysis
 
 Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4 GPU** (or L4/CPU), leave `score_external` selected and click **Run all**. Authorize the account with the restricted project folder.

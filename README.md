@@ -6,15 +6,17 @@ Can a colony counter flag large counting errors on unfamiliar plate images? The 
 
 ## Status
 
-The pre-scoring protocol is locked and tagged **`v0.1.0-protocol`** ([analysis plan](docs/analysis-plan.md), [protocol config](configs/protocol-v0.1.0.json)) following verified AGAR calibration (`agar-calibration-v1`, `n = 1,654`, single-view MAE `2.35`, selected main cheap comparator: `image_exposure`). The default job `score_external` runs Stage 5 on the sealed external test cohorts (**ADBC**, `n = 369`, and **Du**, `n = 950`). See [Colab instructions](docs/colab-guide.md#stage-5-external-scoring-and-analysis).
+- **Phase 1 (`v0.1.0-protocol`, complete & preserved on Drive):** Scratch `location_cnn_v1` achieved `2.35` MAE on AGAR calibration (`3.75%` large errors) but suffered severe domain-shift undercounting on ADBC (`132.75` MAE, `87.3%` large errors) and Du (`38.23` MAE, `62.5%` large errors), where 4-view flip stability performed worse than `image_exposure` and frozen cutoffs broke under shift.
+- **Phase 2 (`v0.2.0`, in progress):** The default job `fpn_v2_seed0` trains an ImageNet-pretrained **ResNet-34 FPN** density counter at `512 × 512` (`128 × 128` grid) on frozen `agar_train` with source-only domain randomization (hue/color/channel/blur/vignette jitter, zoom-out, and 2×2 mosaic stitching for dense tiny colonies). Phase 2 will calibrate relative photometric/ensemble uncertainty and internal spatial uncertainty on `agar_calibration`, lock `v0.2.0-protocol`, and evaluate on ADBC, Du, and an untouched food dataset (**baker's yeast `petiteFinder`**). See [Colab instructions](docs/colab-guide.md#phase-2-domain-generalizing-resnet-34-fpn-counter).
 
 
 Stage 1 provides a Colab runner and a private Google Drive preflight. The preflight uses a synthetic payload. See [the Colab guide](docs/colab-guide.md) for the two-session check.
 
 ## Project layout
 
-- `notebooks/colab_runner.ipynb` runs all Colab jobs and defaults to Stage 5 (`score_external`).
-- `configs/protocol-v0.1.0.json` stores the locked counter hash, calibration parameters, and frozen source thresholds.
+- `notebooks/colab_runner.ipynb` runs all Colab jobs and defaults to Phase 2 (`fpn_v2_seed0`).
+- `scripts/agar_fpn_v2.py` trains and verifies the Phase 2 ResNet-34 FPN counter (`seed0`–`seed2`) with point-exact domain augmentation and local SSD caching.
+- `configs/protocol-v0.1.0.json` stores the locked Phase 1 counter hash, calibration parameters, and frozen source thresholds.
 - `scripts/score_external_cohorts.py` scores ADBC and Du under `v0.1.0-protocol` with matched-fraction tests, frozen-threshold transfer, and 2,000-resample cluster bootstrap CIs.
 - `scripts/calibrate_agar_review.py` evaluates review-ranking rules on `agar_calibration`, selects the main cheap comparator, and freezes source thresholds.
 - `scripts/train_agar_baseline.py` and `scripts/agar_location.py` train and verify the ResNet-18 baseline and point-supervised location counter.
