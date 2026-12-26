@@ -1,3 +1,11 @@
+# Phase 2 calibration and threshold freezing
+
+Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4 or L4 GPU** (CPU also works), leave `calibrate_v2` selected, and click **Run all**. Authorize the account with the restricted project folder.
+
+The job verifies the frozen split receipt, AGAR staging receipt, and the pinned `agar-fpn-v2-seed0` checkpoint (`complete-884b28c37cec4512b80ce62649ba2c17-counter.pt`, SHA-256 `2ceb574e...`). It scores all **1,654** frozen `agar_calibration` plates using the unmodified single-view count as the fixed count for every rule, compares 6-view photometric TTA (`tta_cv`, `tta_std`, `tta_scaled`) against cheap comparators (`predicted_count`, `image_blur`, `image_exposure`, `image_quality`, `spatial_entropy`, `diffuse_fraction`), selects the strongest cheap comparator, and freezes `10%` source cutoff thresholds.
+
+Private outputs go to `colab-runs/agar-calibration-v2/` (`calibration.csv`, `bundle.json`, and `receipt.json`). Wait for `calibration_v2_verified: agar-calibration-v2`.
+
 # Phase 2 domain-generalizing ResNet-34 FPN counter
 
 Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on an **L4 or A100 GPU** (T4 also works), leave `fpn_v2_seed0` selected, and click **Run all**. Authorize the account with the restricted project folder.
