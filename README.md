@@ -7,14 +7,15 @@ Can a colony counter flag large counting errors on unfamiliar plate images? The 
 ## Status
 
 - **Phase 1 (`v0.1.0-protocol`, complete & preserved on Drive):** Scratch `location_cnn_v1` achieved `2.35` MAE on AGAR calibration (`3.75%` large errors) but suffered severe domain-shift undercounting on ADBC (`132.75` MAE, `87.3%` large errors) and Du (`38.23` MAE, `62.5%` large errors), where 4-view flip stability performed worse than `image_exposure` and frozen cutoffs broke under shift.
-- **Phase 2 (`v0.2.0`, in progress):** `agar-fpn-v2-seed0` (ImageNet-pretrained **ResNet-34 FPN** at `512 × 512` with source-only domain augmentation & 2×2 mosaic) finished all 15 epochs on frozen `agar_train`, cutting `agar_model_selection` MAE to **`1.16`** colonies and large errors to **`14 / 1,640` (`0.85%`)** (just `1 / 74` on `100+` dishes). The default job `calibrate_v2` runs Phase 2 calibration on frozen `agar_calibration` (`1,654` plates) to compare relative photometric TTA (`tta_cv`, `tta_std`, `tta_scaled`) against cheap comparators before locking `v0.2.0-protocol` and evaluating on ADBC, Du, and untouched baker's yeast (`petiteFinder`). See [Colab instructions](docs/colab-guide.md#phase-2-calibration-and-threshold-freezing).
+- **Phase 2 (`v0.2.0-protocol`, locked):** `agar-fpn-v2-seed0` (`resnet34_fpn_v2`) cut `agar_calibration` (`n = 1,654`) single-view MAE to **`1.05`** colonies and large errors to **`13 / 1,654` (`0.79%`, `0 / 72` on `100+` dishes)**, with `tta_std` catching `30.8%` of large errors at `10%` review (`100%` at `30%`) vs. `15.4%` for the selected main cheap comparator (`image_exposure`). Protocol locked in [docs/analysis-plan-v0.2.0.md](docs/analysis-plan-v0.2.0.md) and [configs/protocol-v0.2.0.json](configs/protocol-v0.2.0.json). The default job `score_external_v2` scores **ADBC** (`369`), **Du** (`950`), and strictly unseen **baker's yeast `petiteFinder`** (`83` plates, `5,799` boxes). See [Colab instructions](docs/colab-guide.md#phase-2-external-scoring-adbc-du-and-bakers-yeast).
 
 
 Stage 1 provides a Colab runner and a private Google Drive preflight. The preflight uses a synthetic payload. See [the Colab guide](docs/colab-guide.md) for the two-session check.
 
 ## Project layout
 
-- `notebooks/colab_runner.ipynb` runs all Colab jobs and defaults to Phase 2 calibration (`calibrate_v2`).
+- `notebooks/colab_runner.ipynb` runs all Colab jobs and defaults to Phase 2 external evaluation (`score_external_v2`).
+- `scripts/score_external_v2.py` evaluates `resnet34_fpn_v2` under `v0.2.0-protocol` across ADBC, Du, and baker's yeast (`petiteFinder`).
 - `scripts/calibrate_agar_v2.py` evaluates Phase 2 photometric/internal review rules on `agar_calibration` and freezes source thresholds.
 - `scripts/agar_fpn_v2.py` trains and verifies the Phase 2 ResNet-34 FPN counter (`seed0`–`seed2`) with point-exact domain augmentation and local SSD caching.
 - `configs/protocol-v0.1.0.json` stores the locked Phase 1 counter hash, calibration parameters, and frozen source thresholds.

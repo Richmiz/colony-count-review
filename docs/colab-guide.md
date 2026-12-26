@@ -1,3 +1,9 @@
+# Phase 2 external scoring (ADBC, Du, and baker's yeast)
+
+Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4, L4, or A100 GPU**, leave `score_external_v2` selected, and click **Run all**. Authorize the account with the restricted project folder.
+
+The job verifies `configs/protocol-v0.2.0.json`, the frozen split manifest, the pinned `agar-fpn-v2-seed0` checkpoint, and the verified `agar-calibration-v2` bundle on Drive. It scores **ADBC** (`369` plates), strictly unseen **baker's yeast `petiteFinder`** (`83` plates, `5,799` boxes across official pinned split JSONs), and **Du** (`950` original plates from `images.zip`), saving per-cohort checkpoints to `colab-runs/external-eval-v0.2.0/` before running matched-fraction (`10%` + `5–30%` curve), frozen-threshold transfer, and `2,000`-resample paired cluster-bootstrap CIs. Wait for `external_eval_v2_verified: external-eval-v0.2.0`.
+
 # Phase 2 calibration and threshold freezing
 
 Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4 or L4 GPU** (CPU also works), leave `calibrate_v2` selected, and click **Run all**. Authorize the account with the restricted project folder.
