@@ -1,0 +1,119 @@
+{
+  "protocol_version": "v0.2.0-protocol",
+  "status": "locked_before_phase2_external_scoring",
+  "pinned_artifacts": {
+    "split_receipt_sha256": "377585de728ecfa0ce5b88677e74895a60aad71b68263767da4c8732531889e6",
+    "split_manifest_sha256": "e5397e62940ef968e46af3c9c1f44f057514a0d602e2a09dc029bda3b728d5a5",
+    "staging_receipt_sha256": "819d3906a9a14310a38dc3bd85d37ff4b11fb4b159130220f34aa586f796fadb",
+    "fpn_v2_counter_file": "complete-884b28c37cec4512b80ce62649ba2c17-counter.pt",
+    "fpn_v2_counter_sha256": "2ceb574e378bdefa625e2cac3047f1efa58f583a331a56f47675cd1a5e8e037e",
+    "calibration_v2_bundle_file": "complete-0bfccb3447af4224a08d1aacdda3df9c-bundle.json",
+    "calibration_v2_bundle_sha256": "c001257fa69e98237064ab5dfc4b8701435997b5013bc65ff9f3e32d8d0238f3",
+    "calibration_v2_csv_file": "complete-0bfccb3447af4224a08d1aacdda3df9c-calibration.csv",
+    "calibration_v2_csv_sha256": "bf61bb1ab4f249d871ea885dedb37fdb7c4613c089f8f730d9d052c92fa93824"
+  },
+  "external_cohorts": {
+    "adbc": {
+      "role": "adbc_external_test",
+      "expected_images": 369,
+      "expected_groups": 369,
+      "group_unit": "image_level_caveat_no_physical_plate_ids",
+      "exposure_history": "evaluated_in_phase1_v0.1.0_zero_training_exposure",
+      "source_release": "Figshare 22022540 v3"
+    },
+    "du": {
+      "role": "du_external_test",
+      "expected_images": 950,
+      "expected_groups": 151,
+      "group_unit": "isolate_id",
+      "exposure_history": "evaluated_in_phase1_v0.1.0_zero_training_exposure",
+      "source_release": "Zenodo 18256864 (images.zip only; images_agu.zip excluded)",
+      "images_zip_bytes": 5567573405,
+      "images_zip_md5": "6bd9ccdb6bf5f48a4a44dae7bb6bf06b"
+    },
+    "petite_yeast": {
+      "role": "petitefinder_yeast_zero_shot",
+      "expected_images": 83,
+      "expected_groups": 83,
+      "expected_boxes": 5799,
+      "group_unit": "image_level_single_scanner_assay",
+      "exposure_history": "strictly_unseen_zero_shot_food_microbiology_cohort",
+      "source_release": "github:javathejhut/petiteFinder@dfd8515c5b38cfd63f329ebc6aa1118139730e3a",
+      "commit": "dfd8515c5b38cfd63f329ebc6aa1118139730e3a",
+      "split_annotations": {
+        "train": {
+          "expected_images": 49,
+          "expected_boxes": 3142,
+          "sha256": "5c9826e64cb61cc3dec41c39bc73503b66ff3f6b75fe386cdff8b70ad3cd3631"
+        },
+        "validate": {
+          "expected_images": 17,
+          "expected_boxes": 1330,
+          "sha256": "18b30268ddc1fd9e7cd6ad6a646ff4df331c09e013ae7510c95fe5e4b08e5f1a"
+        },
+        "test": {
+          "expected_images": 17,
+          "expected_boxes": 1327,
+          "sha256": "b1276c10d935dfb3461dccb8288609cff1183c7164e04d25be6ffe6feae67a6c"
+        }
+      }
+    }
+  },
+  "evaluation": {
+    "primary_count": "original_single_view",
+    "image_size": 512,
+    "batch_size": 16,
+    "tta_views": ["orig", "hflip", "vflip", "dim_0.80", "bright_1.20", "low_contrast_0.75"],
+    "review_fraction": 0.10,
+    "curve_fractions": [0.05, 0.10, 0.15, 0.20, 0.30],
+    "large_error": {
+      "minimum_absolute": 5,
+      "minimum_fraction": 0.20
+    },
+    "tie_breaker": "ascending filename",
+    "bootstrap_resamples": 2000,
+    "bootstrap_seed": 20261225,
+    "random_review_seed": 20261225,
+    "primary_candidates": ["tta_std", "tta_cv", "tta_scaled"],
+    "selected_main_cheap_comparator": "image_exposure",
+    "all_cheap_comparators": [
+      "predicted_count",
+      "image_blur",
+      "image_exposure",
+      "image_quality",
+      "spatial_entropy",
+      "diffuse_fraction"
+    ],
+    "advancement_rule": {
+      "min_absolute_rate_reduction_pp": 2.0,
+      "or_min_relative_recall_gain": 0.20,
+      "requires_consistent_direction_across_primary_targets": true
+    }
+  },
+  "frozen_parameters": {
+    "tta_scaled_logistic": {
+      "features": ["log1p_original_count", "log1p_tta_cv"],
+      "mean": [2.463892633610428, 0.016268653211154557],
+      "std": [1.3329961753163837, 0.015125949936506922],
+      "weights": [0.9393100020195214, 0.4590885412568512],
+      "intercept": -5.212700649884356
+    },
+    "image_quality_standardization": {
+      "features": ["image_blur", "image_exposure"],
+      "mean": [-6.051173832933236, 0.08869384111479181],
+      "std": [0.35866652046713654, 0.09379154593640132]
+    },
+    "source_thresholds_at_primary_fraction": {
+      "tta_cv": 0.03252130732674303,
+      "tta_std": 0.4803151411935924,
+      "tta_scaled": 0.015013899003967674,
+      "predicted_count": 4.1404702164652925,
+      "image_blur": -5.5807688441171805,
+      "image_exposure": 0.19076968987443474,
+      "image_quality": 1.2042221377008222,
+      "spatial_entropy": 5.316603660583496,
+      "diffuse_fraction": 0.10868563087529073,
+      "random_review": 0.9073047612355576
+    }
+  }
+}
