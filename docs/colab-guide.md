@@ -1,3 +1,11 @@
+# Phase 3 calibration and threshold freezing (`ZIP-FPN`)
+
+Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4 or L4 GPU** (CPU also works), leave `calibrate_v3` selected, and click **Run all**. Authorize the account with the restricted project folder.
+
+The job verifies the frozen split receipt, AGAR staging receipt, and the pinned `agar-zip-fpn-v3-seed0` checkpoint (`complete-4f0c25cd250f44ec88bbea4a89153e4e-counter.pt`, SHA-256 `52e63cfe...`). It scores all **1,654** frozen `agar_calibration` plates using the unmodified single-view count, compares single-pass ZIP uncertainty (`zip_cv`, `zip_occ_entropy`, `diffuse_fraction`), 6-view photometric TTA (`tta_cv`, `tta_std`, `tta_scaled`), and out-of-fold CDF-fused hybrids (`zip_tta_fused`, `diffuse_tta_fused`) against cheap comparators (`predicted_count`, `image_blur`, `image_exposure`, `image_quality`, `spatial_entropy`), and freezes `10%` source thresholds before locking `v0.3.0-protocol`.
+
+Private outputs go to `colab-runs/agar-calibration-v3/` (`calibration.csv`, `bundle.json`, and `receipt.json`). Wait for `calibration_v3_verified: agar-calibration-v3`.
+
 # Phase 3 Zero-Inflated Poisson Spatial FPN (`ZIP-FPN`)
 
 Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on an **L4 or A100 GPU** (T4 also works), leave `zip_fpn_v3_seed0` selected, and click **Run all**. Authorize the account with the restricted project folder.
