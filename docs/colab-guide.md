@@ -1,3 +1,9 @@
+# Phase 3 Zero-Inflated Poisson Spatial FPN (`ZIP-FPN`)
+
+Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on an **L4 or A100 GPU** (T4 also works), leave `zip_fpn_v3_seed0` selected, and click **Run all**. Authorize the account with the restricted project folder.
+
+This job trains the Phase 3 **Zero-Inflated Poisson Spatial FPN (`zip_resnet34_fpn_v3`)** on the exact same frozen `agar_train` (`10,180` plates) and `agar_model_selection` (`1,640` plates) splits for `15` epochs. It replaces the strictly positive `softplus` density map with decoupled foreground-occupancy ($\pi_{ij}$) and conditional-intensity ($\lambda_{ij}$) heads trained with focal occupancy loss, explicit background-mass sparsity regularization, and source-only textured/scanner-border negative synthesis. Private outputs go to `colab-runs/agar-zip-fpn-v3-seed0/` with per-epoch resumable checkpoints. Wait for `zip_fpn_v3_verified: agar-zip-fpn-v3-seed0`. Additional ensemble seeds `zip_fpn_v3_seed1` and `zip_fpn_v3_seed2` (plus Phase 2 `fpn_v2_seed1`/`seed2`) are available in the same dropdown.
+
 # Phase 2 external scoring (ADBC, Du, and baker's yeast)
 
 Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4, L4, or A100 GPU**, leave `score_external_v2` selected, and click **Run all**. Authorize the account with the restricted project folder.
