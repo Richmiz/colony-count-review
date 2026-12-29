@@ -1,3 +1,9 @@
+# Phase 3 external scoring & sealed Rodrigues confirmation (`v0.3.0-protocol`)
+
+Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4, L4, or A100 GPU**, leave `score_external_v3` selected, and click **Run all**. Authorize the account with the restricted project folder.
+
+The job verifies `configs/protocol-v0.3.0.json`, the frozen AGAR split manifest, the metadata-audited `configs/rodrigues-manifest-v1.csv`, the pinned `agar-zip-fpn-v3-seed0` checkpoint, and the verified `agar-calibration-v3` bundle and CSV on Drive. It scores **ADBC** (`369` plates), **baker's yeast `petiteFinder`** (`83` plates), **strictly unseen Rodrigues et al.** (`913` plates from `Petri_plates.zip`, MD5 and per-file CRC verified), and **Du** (`950` original plates from `images.zip`), saving per-cohort resumable checkpoints to `colab-runs/external-eval-v0.3.0/` before running matched-fraction (`10%` + `5–30%` curve + AUROC/AURC), frozen-threshold transfer, **U-CQR** (`m = 15, 30, 50` unlabeled plates), and `2,000`-resample paired cluster-bootstrap CIs. Wait for `external_eval_v3_verified: external-eval-v0.3.0`.
+
 # Phase 3 calibration and threshold freezing (`ZIP-FPN`)
 
 Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4 or L4 GPU** (CPU also works), leave `calibrate_v3` selected, and click **Run all**. Authorize the account with the restricted project folder.
