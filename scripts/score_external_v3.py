@@ -560,10 +560,42 @@ def _score_plate_stream_v3(model, records_and_bytes, device, batch_size=16, imag
     return rows, timings
 
 
-def fetch_and_score_adbc_v3(model, manifest_rows, device, protocol):
+def fetch_and_score_adbc_v3(model, manifest_rows, device, protocol, cache_dir=None):
+    expected = sorted(manifest_rows, key=lambda r: r["filename"])
+    by_name_manifest = {r["filename"]: r for r in expected}
+    cached_zip = Path(cache_dir) / "adbc-v3.zip" if cache_dir is not None else None
+    if cached_zip is not None and cached_zip.is_file():
+        print(f"Loading {len(expected)} ADBC plates from verified Drive cache ({cached_zip.name})...", flush=True)
+        seen = set()
+
+        def stream_cached():
+            with zipfile.ZipFile(cached_zip) as zf:
+                members = sorted(
+                    (m for m in zf.infolist() if not m.is_dir() and Path(m.filename).name in by_name_manifest),
+                    key=lambda m: Path(m.filename).name,
+                )
+                for member in members:
+                    fname = Path(member.filename).name
+                    if fname in seen:
+                        raise ValueError(f"Duplicate ADBC image in cache archive: {fname}")
+                    seen.add(fname)
+                    yield by_name_manifest[fname], zf.read(member)
+
+        rows, timings = _score_plate_stream_v3(
+            model,
+            stream_cached(),
+            device,
+            batch_size=protocol["evaluation"]["batch_size"],
+            image_size=protocol["evaluation"]["image_size"],
+            verify_sha=True,
+        )
+        if len(seen) != len(expected):
+            missing = sorted(set(by_name_manifest) - seen)
+            raise ValueError(f"Cached ADBC archive missing images: {missing[:5]}")
+        return rows, timings
+
     listing, _ = download(FIGSHARE)
     by_name = {f["name"]: f for f in json.loads(listing)["files"] if f["name"].lower().endswith(".jpg")}
-    expected = sorted(manifest_rows, key=lambda r: r["filename"])
     missing = [r["filename"] for r in expected if r["filename"] not in by_name]
     if missing:
         raise ValueError(f"ADBC Figshare release missing expected images: {missing[:5]}")
@@ -643,21 +675,26 @@ def fetch_and_score_petite_yeast_v3(model, device, protocol):
     )
 
 
-def fetch_and_score_rodrigues_v3(model, rodrigues_manifest, device, protocol):
-    """Download pinned Rodrigues Petri_plates.zip (MD5 verified) and score all 913 eligible plates."""
+def _verify_archive_md5(path, expected_bytes, expected_md5):
+    if path.stat().st_size != expected_bytes:
+        raise ValueError(f"Cached archive size mismatch for {path.name}: {path.stat().st_size} != {expected_bytes}")
+    hasher = hashlib.md5(usedforsecurity=False)
+    with path.open("rb") as src:
+        for block in iter(lambda: src.read(4 * 1024 * 1024), b""):
+            hasher.update(block)
+    if hasher.hexdigest() != expected_md5:
+        raise ValueError(f"Cached archive MD5 mismatch for {path.name}.")
+
+
+def fetch_and_score_rodrigues_v3(model, rodrigues_manifest, device, protocol, cache_dir=None):
+    """Load pinned Rodrigues Petri_plates.zip (Drive cache or Figshare, MD5 verified) and score all 913 plates."""
     cfg = protocol["external_cohorts"]["rodrigues"]
     size = int(cfg["zip_bytes"])
     checksum = cfg["zip_md5"]
     url = cfg["zip_download_url"]
     by_member = {r["zip_member"]: r for r in rodrigues_manifest}
 
-    print(
-        f"Downloading Rodrigues Petri_plates.zip ({size / 1e9:.2f} GB) and scoring {len(rodrigues_manifest)} sealed plates...",
-        flush=True,
-    )
-    with tempfile.TemporaryDirectory() as tmp:
-        archive = Path(tmp) / "Petri_plates.zip"
-        fetch_large(url, archive, size, checksum, "md5")
+    def score_archive(archive):
         seen = set()
 
         def stream_members():
@@ -681,11 +718,25 @@ def fetch_and_score_rodrigues_v3(model, rodrigues_manifest, device, protocol):
             image_size=protocol["evaluation"]["image_size"],
             verify_sha=False,
         )
+        if len(seen) != len(rodrigues_manifest):
+            missing = sorted(by_member.keys() - seen)
+            raise ValueError(f"Missing Rodrigues images from archive: {missing[:5]}")
+        return rows, timings
 
-    if len(seen) != len(rodrigues_manifest):
-        missing = sorted(by_member.keys() - seen)
-        raise ValueError(f"Missing Rodrigues images from archive: {missing[:5]}")
-    return rows, timings
+    cached_zip = Path(cache_dir) / "Petri_plates.zip" if cache_dir is not None else None
+    if cached_zip is not None and cached_zip.is_file():
+        print(f"Verifying MD5 and scoring {len(rodrigues_manifest)} sealed Rodrigues plates from Drive cache...", flush=True)
+        _verify_archive_md5(cached_zip, size, checksum)
+        return score_archive(cached_zip)
+
+    print(
+        f"Downloading Rodrigues Petri_plates.zip ({size / 1e9:.2f} GB) and scoring {len(rodrigues_manifest)} sealed plates...",
+        flush=True,
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = Path(tmp) / "Petri_plates.zip"
+        fetch_large(url, archive, size, checksum, "md5")
+        return score_archive(archive)
 
 
 def fetch_and_score_du_v3(model, manifest_rows, device, protocol):
@@ -900,9 +951,10 @@ def run_colab(my_drive, source_hashes):
     model = build_zip_fpn_model(pretrained=False).to(device)
     model.load_state_dict(torch.load(counter_path, map_location=device, weights_only=True))
 
+    cache_dir = root / "datasets-cache"
     adbc_raw, adbc_timings = _load_or_score_cohort(
         api, target["id"], job, "adbc", identity,
-        lambda: fetch_and_score_adbc_v3(model, adbc_manifest, device, protocol),
+        lambda: fetch_and_score_adbc_v3(model, adbc_manifest, device, protocol, cache_dir=cache_dir),
     )
     yeast_raw, yeast_timings = _load_or_score_cohort(
         api, target["id"], job, "petite_yeast", identity,
@@ -910,7 +962,7 @@ def run_colab(my_drive, source_hashes):
     )
     rodrigues_raw, rodrigues_timings = _load_or_score_cohort(
         api, target["id"], job, "rodrigues", identity,
-        lambda: fetch_and_score_rodrigues_v3(model, rodrigues_manifest, device, protocol),
+        lambda: fetch_and_score_rodrigues_v3(model, rodrigues_manifest, device, protocol, cache_dir=cache_dir),
     )
     du_raw, du_timings = _load_or_score_cohort(
         api, target["id"], job, "du", identity,
