@@ -35,6 +35,16 @@ class ExternalScoringV3Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ext3.verify_bundle_matches_protocol_v3(protocol, drifted)
 
+        # Verify Rodrigues CSV manifest matches under both CRLF and LF line endings
+        import tempfile
+        manifest_path = Path(__file__).resolve().parents[1] / protocol["pinned_artifacts"]["rodrigues_manifest_file"]
+        expected_sha = protocol["pinned_artifacts"]["rodrigues_manifest_sha256"]
+        self.assertTrue(ext3.csv_manifest_sha256_matches(manifest_path, expected_sha))
+        with tempfile.TemporaryDirectory() as tmp:
+            lf_copy = Path(tmp) / "rodrigues_lf.csv"
+            lf_copy.write_bytes(manifest_path.read_bytes().replace(b"\r\n", b"\n"))
+            self.assertTrue(ext3.csv_manifest_sha256_matches(lf_copy, expected_sha))
+
     def test_evaluate_cohort_v3_end_to_end_with_ucqr_and_advancement(self):
         protocol, _ = ext3.load_protocol_v3()
         source_cal_ref = {

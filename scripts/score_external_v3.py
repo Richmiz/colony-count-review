@@ -67,6 +67,15 @@ RULE_ORDER_V3 = (
 )
 
 
+def csv_manifest_sha256_matches(path, expected_sha256):
+    """Verify a git-tracked RFC-4180 CSV manifest across Windows (CRLF) and Linux (LF) checkouts."""
+    raw = Path(path).read_bytes()
+    if hashlib.sha256(raw).hexdigest() == expected_sha256:
+        return True
+    crlf = raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    return hashlib.sha256(crlf).hexdigest() == expected_sha256
+
+
 def load_protocol_v3(protocol_path=None):
     if protocol_path is None:
         protocol_path = Path(__file__).resolve().parents[1] / PROTOCOL_V3_REL_PATH
@@ -804,7 +813,7 @@ def run_colab(my_drive, source_hashes):
     pinned = protocol["pinned_artifacts"]
 
     rodrigues_manifest_path = repo_root / pinned["rodrigues_manifest_file"]
-    if sha_record(rodrigues_manifest_path)["sha256"] != pinned["rodrigues_manifest_sha256"]:
+    if not csv_manifest_sha256_matches(rodrigues_manifest_path, pinned["rodrigues_manifest_sha256"]):
         raise ValueError("Frozen configs/rodrigues-manifest-v1.csv checksum mismatch.")
     with rodrigues_manifest_path.open(encoding="utf-8", newline="") as src:
         rodrigues_manifest = [r for r in csv.DictReader(src) if r["eligible"] == "True"]
