@@ -729,6 +729,27 @@ def fetch_and_score_rodrigues_v3(model, rodrigues_manifest, device, protocol, ca
         _verify_archive_md5(cached_zip, size, checksum)
         return score_archive(cached_zip)
 
+    cached_parts = sorted(Path(cache_dir).glob("Petri_plates.zip.part*")) if cache_dir is not None and Path(cache_dir).is_dir() else []
+    if cached_parts:
+        print(
+            f"Reassembling {len(cached_parts)} Drive-cached Rodrigues archive parts into local SSD and verifying MD5...",
+            flush=True,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "Petri_plates.zip"
+            hasher = hashlib.md5(usedforsecurity=False)
+            total = 0
+            with archive.open("wb") as out:
+                for part in cached_parts:
+                    with part.open("rb") as src:
+                        for block in iter(lambda: src.read(4 * 1024 * 1024), b""):
+                            out.write(block)
+                            hasher.update(block)
+                            total += len(block)
+            if total != size or hasher.hexdigest() != checksum:
+                raise ValueError(f"Reassembled Rodrigues archive mismatch: size={total}, md5={hasher.hexdigest()}")
+            return score_archive(archive)
+
     print(
         f"Downloading Rodrigues Petri_plates.zip ({size / 1e9:.2f} GB) and scoring {len(rodrigues_manifest)} sealed plates...",
         flush=True,
