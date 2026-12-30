@@ -1,3 +1,16 @@
+# Phase 4 Stage 4B/4C controlled counter ablation (`ResNet-34 FPN`)
+
+Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on an **L4 or A100 GPU**, select one of the six controlled Stage 4B/4C ablation arms (matched `seed0 = 20261227`, `15` epochs, frozen AGAR splits), and click **Run all**:
+
+- `p4_fit1_v2obj_v3aug` — V2 Poisson+Spatial objective with V3 augmentation package
+- `p4_fit2_v3obj_v2aug` — V3 dual-head objective with V2 augmentation package
+- `p4_fit3_v3_nobg` — V3 dual-head with `background_sparsity_weight = 0.0`
+- `p4_fit4_v3_nofocal` — V3 dual-head with `occupancy_loss_weight = 0.0`
+- `p4_fit5_block_zip` — Exact disjoint `8×8` block Zero-Inflated Poisson NLL (automatically computes selection positive-count excess variance 95% CI to gate Fit 6)
+- `p4_fit6_block_zinb` — Exact disjoint `8×8` block Zero-Inflated Negative Binomial NLL (run only if Fit 5 reports `recommend_fit6_zinb = true`)
+
+Private outputs go to `colab-runs/agar-p4-fit*-seed0/` with per-epoch resumable checkpoints, decomposed loss components, and separate backbone/occupancy/rate gradient norms. Wait for `p4_ablation_verified: agar-<arm>-seed0`.
+
 # Phase 3 external scoring & sealed Rodrigues confirmation (`v0.3.0-protocol`)
 
 Open the [single notebook](https://colab.research.google.com/github/Richmiz/colony-count-review/blob/main/notebooks/colab_runner.ipynb) on a **T4, L4, or A100 GPU**, leave `score_external_v3` selected, and click **Run all**. Authorize the account with the restricted project folder.
