@@ -188,7 +188,17 @@ def pilot_subset(records, n):
     return sorted(result, key=lambda r: r["filename"])
 
 
+FULL_GRID = "p4_grid128_full"
+
+
 def get_arm_config(arm_name):
+    if arm_name == FULL_GRID:
+        cfg = get_arm_config("p4_grid_v1_128")
+        cfg.pop("pilot_grid")
+        return dict(cfg, arm_name=arm_name, full_grid=128, epochs=15,
+                    study_phase="phase4_grid128_full_v1",
+                    train_size=ROLE_COUNTS["agar_train"],
+                    selection_size=ROLE_COUNTS["agar_model_selection"])
     if arm_name in GRID_PILOTS:
         g = GRID_PILOTS[arm_name]
         return dict(get_arm_config("p4_fit5_block_zip"), arm_name=arm_name,
@@ -302,7 +312,7 @@ def build_arm_model(arm_cfg, pretrained=True):
         return build_zip_fpn_model(pretrained=pretrained)
     if ht == "block_zip":
         model = build_block_zip_fpn_model(use_nb=False, block_size=arm_cfg["block_size"], pretrained=pretrained)
-        if "pilot_grid" in arm_cfg:
+        if "initial_bias" in arm_cfg:
             import torch
             torch.nn.init.constant_(model.occ_head.bias, arm_cfg["initial_bias"])
         return model
@@ -462,12 +472,10 @@ def compute_arm_loss(model, arm_cfg, images, targets, valid, counts, device):
 
 
 def _grad_l2_norm(params):
-    sq = 0.0
-    for p in params:
-        if p.grad is not None:
-            g = p.grad.detach()
-            sq += float((g * g).sum().item())
-    return math.sqrt(sq)
+    import torch
+    # One device-to-host synchronization per group instead of per parameter.
+    terms = [p.grad.detach().square().sum() for p in params if p.grad is not None]
+    return math.sqrt(torch.stack(terms).double().sum().item()) if terms else 0.0
 
 
 def zero_truncated_poisson_moments(lam):
@@ -621,13 +629,23 @@ def build_datasets_p4(inputs, stage, arm_cfg, base_seed):
 
     prepared = {}
 
-    def read_letterboxed(row, verify_hash=True):
+    def read_letterboxed(row, verify_hash=True, supplied=None):
+        if arm_cfg.get("full_grid") and row["filename"] in prepared:
+            path, xy, digest = prepared[row["filename"]]
+            pixels = path.read_bytes()
+            if hashlib.sha256(pixels).digest() != digest:
+                raise OSError("Resized cache checksum mismatch")
+            return Image.frombytes("RGB", (SIDE, SIDE), pixels), None if xy is None else list(xy)
         if row["filename"] in prepared:
             im, xy = prepared[row["filename"]]
             return im.copy(), None if xy is None else list(xy)
         name = row["filename"]
         cached = cache_dir / f"agar-{name}"
-        if cached.is_file():
+        if supplied is not None:
+            raw = supplied
+            if hashlib.sha256(raw).hexdigest() != selected[name]:
+                raise OSError(f"Frozen image mismatch: {name}")
+        elif cached.is_file():
             raw = cached.read_bytes()
             if verify_hash and hashlib.sha256(raw).hexdigest() != selected[name]:
                 cached.unlink(missing_ok=True)
@@ -760,7 +778,16 @@ def build_datasets_p4(inputs, stage, arm_cfg, base_seed):
                 print(f"Grid pilot cache {j}/768 ({time.perf_counter()-start:.1f}s)", flush=True)
         return time.perf_counter()-start
 
+    def store_resized(row, raw):
+        image, xy = read_letterboxed(row, supplied=raw)
+        pixels = image.tobytes()
+        path = stage / ("rgb-" + row["filename"])
+        path.write_bytes(pixels)
+        prepared[row["filename"]] = (path, xy, hashlib.sha256(pixels).digest())
+
     train = TrainPlatesP4(train_records, base_seed)
+    if arm_cfg.get("full_grid"):
+        train.store_resized = store_resized
     if pilot:
         train.prepare = prepare
     return train, EvalPlatesP4(sel_records)
@@ -972,6 +999,47 @@ def api_fetch(api, item, path):
     path.write_bytes(data)
 
 
+def prepare_full_grid(api, images, records, store_resized):
+    """Stream only verified train/selection images into a lossless local RGB cache."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from stage_agar_development import drive_files
+    start = time.perf_counter()
+    print(f"Indexing {len(records)} training and selection images on Drive...", flush=True)
+    index = {}
+    for item in drive_files(api, f"'{images}' in parents"):
+        if item["name"] in index:
+            raise OSError("Duplicate staged image name")
+        index[item["name"]] = item
+    for row in records:
+        item = index.get("agar-" + row["filename"])
+        if not item or item.get("sha256Checksum") != row["sha256"]:
+            raise OSError(f"Staged image absent or changed: {row['filename']}")
+    clients = threading.local()
+
+    def prepare_one(row):
+        name = "agar-" + row["filename"]
+        existing = Path("/tmp/agar-development-v1-cache") / name
+        if existing.is_file() and sha_record(existing)["sha256"] == row["sha256"]:
+            raw = existing.read_bytes()
+        else:
+            if not hasattr(clients, "drive"):
+                import google.auth
+                from googleapiclient.discovery import build
+                creds, _ = google.auth.default()
+                clients.drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+            raw = clients.drive.files().get_media(fileId=index[name]["id"]).execute(num_retries=3)
+        store_resized(row, raw)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for offset in range(0, len(records), 128):
+            batch = records[offset:offset+128]
+            list(pool.map(prepare_one, batch))
+            print(f"Verified RGB cache {offset+len(batch)}/{len(records)} "
+                  f"({time.perf_counter()-start:.1f}s)", flush=True)
+    return time.perf_counter()-start
+
+
 def api_inputs(api, runs_id, root):
     from stage_agar_development import drive_files
     project, = api.files().get(fileId=runs_id, fields="parents").execute()["parents"]
@@ -1004,7 +1072,7 @@ def api_inputs(api, runs_id, root):
                     raise OSError(f"Frozen image mismatch: {name}")
                 api_fetch(api, by_name[name], path)
             print(f"Verified pilot image downloads {start+len(batch)}/{len(names)}", flush=True)
-    return fetch_images
+    return fetch_images, images
 
 
 def api_restore(api, parent, job, identity):
@@ -1021,7 +1089,7 @@ def api_restore(api, parent, job, identity):
         api_fetch(api, item, job/name)
         receipt = read_json(job/name)
         if receipt["identity"] != identity:
-            raise ValueError("Existing pilot identity differs. Restore matching GPU and environment.")
+            raise ValueError("Existing grid identity differs. Restore matching GPU and environment.")
         for key, rec in receipt["artifacts"].items():
             if (Path(key).name != key or index.get(key, {}).get("id") != rec["drive_id"]
                     or index[key]["sha256Checksum"] != rec["sha256"]):
@@ -1070,10 +1138,15 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
                          "Check that both Google prompts use the project account. "
                          f"Details: {exc}") from exc
     import tempfile
-    direct = "pilot_grid" in arm_cfg
+    full = arm_name == FULL_GRID
+    direct = full or "pilot_grid" in arm_cfg
     save_checkpoint = api_publish if direct else publish
     if direct:
-        print("Grid pilot using private Drive API directly.", flush=True)
+        print("Using private Drive API directly.", flush=True)
+        if full:
+            import shutil
+            if shutil.disk_usage(tempfile.gettempdir()).free < 18 * 1024**3:
+                raise OSError("Need 18 GiB free runtime disk for RGB cache and checkpoints.")
         root = Path(tempfile.mkdtemp(prefix="zip-grid-"))
         (root / "colab-runs").mkdir()
     else:
@@ -1088,12 +1161,12 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     quota = api.about().get(fields="storageQuota(limit,usage)").execute()["storageQuota"]
 
     seed = SEEDS_V3[seed_index]
-    if "pilot_grid" in arm_cfg:
+    if direct:
         if not quota.get("limit") or "usage" not in quota:
-            raise OSError("Cannot verify free Drive space for grid pilot")
+            raise OSError("Cannot verify free Drive space for grid job")
         if int(quota["limit"])-int(quota["usage"]) < 2*1024**3:
-            raise OSError("Grid pilot needs 2 GiB free headroom before an arm")
-        fetch_images = api_inputs(api, runs_id, root)
+            raise OSError("Grid job needs 2 GiB free headroom before an arm")
+        fetch_images, images_id = api_inputs(api, runs_id, root)
     train_ds, sel_ds = build_datasets_p4(inputs, runs / "agar-development-v1", arm_cfg, seed)
 
     config = {
@@ -1116,7 +1189,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
         "gpu": torch.cuda.get_device_name(),
     }
 
-    if "pilot_grid" in arm_cfg:
+    if direct:
         config["train_ids"] = [r["filename"] for r in train_ds.records]
         config["selection_ids"] = [r["filename"] for r in sel_ds.records]
         config["script_sha256"] = sha_record(Path(__file__))["sha256"]
@@ -1141,9 +1214,10 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
         api_restore(api, target["id"], job, identity)
     for path in sorted(job.glob("complete-*-receipt.json")):
         verified = verify_receipt(api, target["id"], job, path, identity)
-        if "pilot_grid" in arm_cfg:
-            print(f"Verified existing pilot {job_name}", flush=True)
-            return read_json(artifact(job, verified, "summary.json"))
+        if direct:
+            summary = read_json(artifact(job, verified, "summary.json"))
+            print(f"Verified existing run {job_name}", summary["selection"], flush=True)
+            return summary
         print(f"p4_ablation_verified: {job.name}. Existing artifacts passed read-back.")
         return
 
@@ -1168,8 +1242,8 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
 
     current = latest_verified(api, target["id"], job, identity)
     history = []
-    if "pilot_grid" in arm_cfg and not current and any(job.glob("epoch-*-receipt.json")):
-        raise RuntimeError("Pilot checkpoint identity mismatch. Restore the matching runtime and code.")
+    if direct and not current and any(job.glob("epoch-*-receipt.json")):
+        raise RuntimeError("Grid checkpoint identity mismatch. Restore the matching runtime and code.")
     if current:
         state = torch.load(artifact(job, current, "state.pt"), map_location="cpu", weights_only=True)
         if state["identity"] != identity or state["epoch"] != current["completed_epochs"] or state["epoch"] > epochs:
@@ -1198,6 +1272,10 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     if pilot:
         fetch_images(train_ds.records + sel_ds.records)
     prep_seconds = train_ds.prepare() if pilot else 0
+    if full:
+        records = sel_ds.records if len(history) == epochs else train_ds.records + sel_ds.records
+        prep_seconds = prepare_full_grid(api, images_id, records,
+                                         train_ds.store_resized)
     train_ds.verify_epoch = len(history) + 1
     for epoch in range(len(history) + 1, epochs + 1):
         t0 = time.perf_counter()
@@ -1214,7 +1292,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
         print(f"[{job_name}] Training epoch {epoch}/{epochs} on {identity['gpu']}...", flush=True)
         loss, diag = train_epoch_p4(model, arm_cfg, optimizer, train_loader, device)
         train_end = time.perf_counter()
-        if pilot:
+        if direct:
             selected = []
             model.eval()
             with torch.inference_mode():
@@ -1239,7 +1317,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
                 **diag,
             }
         )
-        if pilot:
+        if direct:
             history[-1].update(train_s=train_end-t0, validation_s=elapsed-(train_end-t0),
                                prepare_s=prep_seconds if epoch==train_ds.verify_epoch else 0)
         best = min(history, key=lambda item: (item["selection_mae"], item["epoch"]))["epoch"]
@@ -1270,7 +1348,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
             },
             epoch,
         )
-        if pilot:
+        if direct:
             print(f"Train {train_end-t0:.1f}s | validation {elapsed-(train_end-t0):.1f}s | verified save {time.perf_counter()-save_start:.1f}s", flush=True)
         extra_str = f", r={diag['dispersion_r']:.2f}" if "dispersion_r" in diag else ""
         print(
@@ -1295,7 +1373,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     model.load_state_dict(selected_state["model"])
 
     overdispersion_report = None
-    if arm_cfg["head_type"] == "block_zip" and not pilot:
+    if arm_cfg["head_type"] == "block_zip" and not direct:
         selected, block_lams = evaluate_selection_p4(model, arm_cfg, sel_loader, device, collect_block_lams=True)
         sel_points = _index_selection_points(sel_ds.records)
         bs = int(arm_cfg["block_size"])
