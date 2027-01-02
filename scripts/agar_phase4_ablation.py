@@ -895,28 +895,33 @@ def train_epoch_p4(model, arm_cfg, optimizer, batches, device):
 
 
 def shared_grid_runs(api):
-    """Locate the exact shared project by folder or shortcut, without indexing its descendants."""
-    # Pin a digest so the notebook does not publish a private folder URL.
+    """Check a private project URL directly under the current Colab credentials."""
+    import re
     project_digest = "a66e493de7961fdcd761f78700f27e0a8292b536d6e7b02909c322cce9da281d"
-    token = None
-    project = None
-    while True:
-        page = api.files().list(
-            q=("trashed = false and (mimeType = 'application/vnd.google-apps.shortcut' "
-               "or (mimeType = 'application/vnd.google-apps.folder' and name = 'colony-count-review'))"),
-            fields="nextPageToken,files(id,shortcutDetails(targetId))", pageSize=1000,
-            pageToken=token).execute()
-        for item in page.get("files", []):
-            candidate = (item.get("shortcutDetails") or {}).get("targetId") or item["id"]
-            if hashlib.sha256(candidate.encode()).hexdigest() == project_digest:
-                project = candidate
-                break
-        token = page.get("nextPageToken")
-        if project or not token:
-            break
-    if project is None:
-        raise FileNotFoundError("Colab authorization cannot see the project or its My Drive shortcut. "
-                                "Check the account selected in the Colab access prompt.")
+    user = api.about().get(fields="user(emailAddress)").execute().get("user", {})
+    email = user.get("emailAddress", "")
+    local, _, domain = email.partition("@")
+    hint = f"{local[:2]}***{local[-2:]}@{domain}" if domain else "unavailable"
+    print(f"Authorized Drive account: {hint}", flush=True)
+    value = os.environ.get("COLONY_PROJECT_FOLDER", "").strip()
+    match = re.fullmatch(r"(?:https://drive[.]google[.]com/(?:drive/(?:u/\d+/)?)?folders/)?([a-zA-Z0-9_-]+)/?(?:[?#].*)?", value)
+    if not match or hashlib.sha256(match[1].encode()).hexdigest() != project_digest:
+        raise ValueError("Paste the original colony-count-review folder URL or ID from the run instructions.")
+    project = match[1]
+    try:
+        folder = api.files().get(fileId=project, fields="id,mimeType,trashed",
+                                 supportsAllDrives=True).execute()
+    except Exception as exc:
+        status = getattr(getattr(exc, "resp", None), "status", None)
+        if status in (403, 404):
+            raise PermissionError(
+                f"Direct Drive access failed ({status}) for {hint}. Check that the original project "
+                "opens in this account and that Colab was granted Drive access. No training started."
+            ) from None
+        raise
+    if folder.get("trashed") or folder.get("mimeType") != "application/vnd.google-apps.folder":
+        raise ValueError("The pinned project is not an active Drive folder.")
+    print("Direct project access verified.", flush=True)
 
     def child(parent, name):
         item = runs_child(api, parent, name)
