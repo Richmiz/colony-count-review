@@ -894,6 +894,54 @@ def train_epoch_p4(model, arm_cfg, optimizer, batches, device):
     return total / n_samples, diag
 
 
+def shared_grid_runs(api):
+    """Locate the exact shared project by folder or shortcut, without indexing its descendants."""
+    # Pin a digest so the notebook does not publish a private folder URL.
+    project_digest = "a66e493de7961fdcd761f78700f27e0a8292b536d6e7b02909c322cce9da281d"
+    token = None
+    project = None
+    while True:
+        page = api.files().list(
+            q=("trashed = false and (mimeType = 'application/vnd.google-apps.shortcut' "
+               "or (mimeType = 'application/vnd.google-apps.folder' and name = 'colony-count-review'))"),
+            fields="nextPageToken,files(id,shortcutDetails(targetId))", pageSize=1000,
+            pageToken=token).execute()
+        for item in page.get("files", []):
+            candidate = (item.get("shortcutDetails") or {}).get("targetId") or item["id"]
+            if hashlib.sha256(candidate.encode()).hexdigest() == project_digest:
+                project = candidate
+                break
+        token = page.get("nextPageToken")
+        if project or not token:
+            break
+    if project is None:
+        raise FileNotFoundError("Colab authorization cannot see the project or its My Drive shortcut. "
+                                "Check the account selected in the Colab access prompt.")
+
+    def child(parent, name):
+        item = runs_child(api, parent, name)
+        if not item:
+            raise FileNotFoundError(f"Project found, but the authorized account cannot see {name}.")
+        return item
+
+    split = child(project, "frozen-split-v1")
+    receipt = child(split["id"], "split-receipt.json")
+    data = api.files().get_media(fileId=receipt["id"]).execute()
+    if hashlib.sha256(data).hexdigest() != FROZEN_RECEIPT_SHA:
+        raise ValueError("Project split receipt checksum mismatch. No training started.")
+    runs = child(project, "colab-runs")
+    for folder in (project, split["id"], runs["id"]):
+        access = api.permissions().list(fileId=folder, fields="nextPageToken,permissions(type,view)").execute()
+        if access.get("nextPageToken") or any(
+                p["type"] in ("anyone", "domain") and p.get("view") != "metadata"
+                for p in access["permissions"]):
+            raise PermissionError("Project, split and run folders must have restricted access.")
+    if not runs.get("capabilities", {}).get("canAddChildren"):
+        raise PermissionError("Project found. The authorized account needs write access to colab-runs.")
+    print("Shared project, frozen receipt and checkpoint folder access verified.", flush=True)
+    return runs["id"]
+
+
 def resolve_mount(my_drive, api, runs_id):
     """Find a mounted, verified project even under renamed or nested shortcuts."""
 
@@ -1131,12 +1179,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
 
     credentials, _ = google.auth.default()
     api = build("drive", "v3", credentials=credentials, cache_discovery=False)
-    try:
-        runs_id = restricted_runs(api)
-    except ValueError as exc:
-        raise ValueError("Drive authorization could not identify one verified project. "
-                         "Check that both Google prompts use the project account. "
-                         f"Details: {exc}") from exc
+    runs_id = shared_grid_runs(api) if arm_name == FULL_GRID else restricted_runs(api)
     import tempfile
     full = arm_name == FULL_GRID
     direct = full or "pilot_grid" in arm_cfg
