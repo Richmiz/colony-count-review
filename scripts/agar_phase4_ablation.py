@@ -867,6 +867,69 @@ def train_epoch_p4(model, arm_cfg, optimizer, batches, device):
     return total / n_samples, diag
 
 
+def resolve_mount(my_drive, api, runs_id):
+    """Find a mounted, verified project even under renamed or nested shortcuts."""
+
+    def info(fid):
+        return api.files().get(fileId=fid, fields="id,name,parents").execute()
+
+    project, = info(runs_id)["parents"]
+    drive_root = info("root")["id"]
+
+    def mounted(item):
+        parts = []
+        seen = set()
+        while item["id"] != drive_root:
+            name = item["name"]
+            if (item["id"] in seen or name in ("", ".", "..") or "/" in name
+                    or len(item.get("parents", [])) != 1):
+                return None
+            seen.add(item["id"])
+            parts.append(name)
+            parent = item["parents"][0]
+            item = info(parent) if parent != drive_root else {"id":drive_root}
+        return my_drive.joinpath(*reversed(parts))
+
+    candidates = [mounted(info(project))]
+    token = None
+    while True:
+        page = api.files().list(
+            q="trashed = false and mimeType = 'application/vnd.google-apps.shortcut'",
+            fields="nextPageToken,files(id,name,parents,shortcutDetails(targetId))",
+            pageToken=token, pageSize=1000).execute()
+        for item in page.get("files", []):
+            if item.get("shortcutDetails", {}).get("targetId") == project:
+                candidates.append(mounted(item))
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    candidates.extend([my_drive / "colony-count-review", my_drive / "Research/colony-count-review",
+                       my_drive.parent / ".shortcut-targets-by-id" / project])
+    candidates = list(dict.fromkeys(path for path in candidates if path is not None))
+    mismatch = False
+    for attempt in range(4):
+        for path in candidates:
+            receipt = path / "frozen-split-v1/split-receipt.json"
+            try:
+                if receipt.is_file():
+                    if sha_record(receipt)["sha256"] == FROZEN_RECEIPT_SHA:
+                        if (path / "colab-runs").is_dir():
+                            print("Verified frozen split and mounted colab-runs.", flush=True)
+                            return path
+                    else:
+                        mismatch = True
+            except OSError:
+                continue
+        if attempt < 3:
+            time.sleep(3)
+    if mismatch:
+        raise ValueError("Mounted split receipt differs from the frozen checksum. No training started.")
+    raise FileNotFoundError(
+        "Drive API sees the project but the Colab mount cannot read its frozen split and colab-runs. "
+        "Use the same Google account for both prompts. If shared, add a My Drive shortcut to "
+        f"https://drive.google.com/drive/folders/{project} and rerun.")
+
+
 def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     if seed_index not in (0, 1, 2):
         raise ValueError("seed_index must be 0, 1, or 2.")
@@ -899,16 +962,16 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     if not torch.cuda.is_available():
         raise RuntimeError("Select a GPU runtime (T4, L4, or A100) in Colab.")
 
-    for root in (my_drive / "colony-count-review", my_drive / "Research" / "colony-count-review"):
-        inputs = root / "frozen-split-v1"
-        if (inputs / "split-receipt.json").is_file() and sha_record(inputs / "split-receipt.json")["sha256"] == FROZEN_RECEIPT_SHA:
-            break
-    else:
-        raise FileNotFoundError("Add the restricted project folder as a shortcut to My Drive.")
-
     credentials, _ = google.auth.default()
     api = build("drive", "v3", credentials=credentials, cache_discovery=False)
-    runs_id = restricted_runs(api)
+    try:
+        runs_id = restricted_runs(api)
+    except ValueError as exc:
+        raise ValueError("Drive authorization could not identify one verified project. "
+                         "Check that both Google prompts use the project account. "
+                         f"Details: {exc}") from exc
+    root = resolve_mount(my_drive, api, runs_id)
+    inputs = root / "frozen-split-v1"
     runs = root / "colab-runs"
     probe = runs / f"p4-ablation-readback-{uuid4().hex}.json"
     save_json(probe, {"purpose": "p4-ablation-write-probe", "arm": arm_name, "nonce": uuid4().hex})
