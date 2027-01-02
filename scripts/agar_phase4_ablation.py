@@ -930,6 +930,105 @@ def resolve_mount(my_drive, api, runs_id):
         f"https://drive.google.com/drive/folders/{project} and rerun.")
 
 
+def api_upload(api, parent, path):
+    from googleapiclient.http import MediaFileUpload
+    expected = sha_record(path)
+    remote = api.files().create(
+        body={"name": path.name, "parents": [parent]},
+        media_body=MediaFileUpload(str(path), mimetype="application/octet-stream",
+                                   chunksize=16*1024**2, resumable=True),
+        fields="id,size,sha256Checksum").execute()
+    if (int(remote.get("size", -1)) != expected["bytes"]
+            or remote.get("sha256Checksum") != expected["sha256"]):
+        raise OSError(f"Drive upload verification failed for {path.name}")
+    return dict(expected, drive_id=remote["id"])
+
+
+def api_publish(api, parent, run, label, identity, writers, completed_epochs):
+    from agar_checkpoint import remote_hash_matches
+    attempt = uuid4().hex
+    artifacts = {}
+    for suffix, writer in writers.items():
+        path = run / f"{label}-{attempt}-{suffix}"
+        writer(path)
+        artifacts[path.name] = api_upload(api, parent, path)
+        remote_hash_matches(api, parent, path, artifacts[path.name])
+    receipt = run / f"{label}-{attempt}-receipt.json"
+    save_json(receipt, dict(identity=identity, completed_epochs=completed_epochs, artifacts=artifacts))
+    api_upload(api, parent, receipt)
+    verify_remote(api, parent, receipt)
+    return verify_receipt(api, parent, run, receipt, identity)
+
+
+def api_fetch(api, item, path):
+    if not item or not item.get("sha256Checksum"):
+        raise FileNotFoundError(f"Missing verified Drive file: {path.name}")
+    if path.is_file() and sha_record(path)["sha256"] == item["sha256Checksum"]:
+        return
+    data = api.files().get_media(fileId=item["id"]).execute()
+    if hashlib.sha256(data).hexdigest() != item["sha256Checksum"]:
+        raise OSError(f"Drive download verification failed for {path.name}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def api_inputs(api, runs_id, root):
+    from stage_agar_development import drive_files
+    project, = api.files().get(fileId=runs_id, fields="parents").execute()["parents"]
+    split = runs_child(api, project, "frozen-split-v1")["id"]
+    for name in ("split-receipt.json", "split-manifest.csv", "split-summary.json", "agar_tree.json"):
+        api_fetch(api, runs_child(api, split, name), root/"frozen-split-v1"/name)
+    stage = runs_child(api, runs_id, "agar-development-v1")["id"]
+    api_fetch(api, runs_child(api, stage, "complete.json"), root/"colab-runs"/"agar-development-v1"/"complete.json")
+    images = runs_child(api, stage, "images")["id"]
+
+    def fetch_images(records):
+        print("Checking pilot image cache and Drive hashes...", flush=True)
+        todo = {}
+        for row in records:
+            name = "agar-" + row["filename"]
+            dest = Path("/tmp/agar-development-v1-cache") / name
+            if not dest.is_file() or sha_record(dest)["sha256"] != row["sha256"]:
+                todo[name] = (dest, row["sha256"])
+        names = sorted(todo)
+        for start in range(0, len(names), 32):
+            batch = names[start:start+32]
+            query = " or ".join(f"name = '{n}'" for n in batch)
+            files = drive_files(api, f"'{images}' in parents and ({query})")
+            by_name = {f["name"]: f for f in files}
+            if len(files) != len(batch) or set(by_name) != set(batch):
+                raise OSError("Missing or duplicate staged pilot image in Drive.")
+            for name in batch:
+                path, digest = todo[name]
+                if by_name[name].get("sha256Checksum") != digest:
+                    raise OSError(f"Frozen image mismatch: {name}")
+                api_fetch(api, by_name[name], path)
+            print(f"Verified pilot image downloads {start+len(batch)}/{len(names)}", flush=True)
+    return fetch_images
+
+
+def api_restore(api, parent, job, identity):
+    from stage_agar_development import drive_files
+    files = drive_files(api, f"'{parent}' in parents")
+    index = {f["name"]: f for f in files}
+    if len(index) != len(files):
+        raise OSError("Duplicate checkpoint files in Drive.")
+    for name, item in index.items():
+        if not name.endswith("-receipt.json"):
+            continue
+        if Path(name).name != name:
+            raise ValueError("Invalid receipt name")
+        api_fetch(api, item, job/name)
+        receipt = read_json(job/name)
+        if receipt["identity"] != identity:
+            raise ValueError("Existing pilot identity differs. Restore matching GPU and environment.")
+        for key, rec in receipt["artifacts"].items():
+            if (Path(key).name != key or index.get(key, {}).get("id") != rec["drive_id"]
+                    or index[key]["sha256Checksum"] != rec["sha256"]):
+                raise OSError("Missing or changed checkpoint artifact")
+            api_fetch(api, index[key], job/key)
+
+
 def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     if seed_index not in (0, 1, 2):
         raise ValueError("seed_index must be 0, 1, or 2.")
@@ -970,11 +1069,21 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
         raise ValueError("Drive authorization could not identify one verified project. "
                          "Check that both Google prompts use the project account. "
                          f"Details: {exc}") from exc
-    root = resolve_mount(my_drive, api, runs_id)
+    import tempfile
+    direct = "pilot_grid" in arm_cfg
+    save_checkpoint = api_publish if direct else publish
+    if direct:
+        print("Grid pilot using private Drive API directly.", flush=True)
+        root = Path(tempfile.mkdtemp(prefix="zip-grid-"))
+        (root / "colab-runs").mkdir()
+    else:
+        root = resolve_mount(my_drive, api, runs_id)
     inputs = root / "frozen-split-v1"
     runs = root / "colab-runs"
     probe = runs / f"p4-ablation-readback-{uuid4().hex}.json"
     save_json(probe, {"purpose": "p4-ablation-write-probe", "arm": arm_name, "nonce": uuid4().hex})
+    if direct:
+        api_upload(api, runs_id, probe)
     verify_remote(api, runs_id, probe)
     quota = api.about().get(fields="storageQuota(limit,usage)").execute()["storageQuota"]
 
@@ -984,6 +1093,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
             raise OSError("Cannot verify free Drive space for grid pilot")
         if int(quota["limit"])-int(quota["usage"]) < 2*1024**3:
             raise OSError("Grid pilot needs 2 GiB free headroom before an arm")
+        fetch_images = api_inputs(api, runs_id, root)
     train_ds, sel_ds = build_datasets_p4(inputs, runs / "agar-development-v1", arm_cfg, seed)
 
     config = {
@@ -1013,6 +1123,9 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     job_name = f"agar-{arm_name.replace('_', '-')}-seed{seed_index}"
     job = runs / job_name
     job.mkdir(exist_ok=True)
+    if direct and not runs_child(api, runs_id, job.name):
+        api.files().create(body={"name": job.name, "parents": [runs_id],
+                                 "mimeType": "application/vnd.google-apps.folder"}, fields="id").execute()
     for _ in range(18):
         target = runs_child(api, runs_id, job.name)
         if target:
@@ -1024,6 +1137,8 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     if permissions.get("nextPageToken") or any(p["type"] in {"anyone", "domain"} for p in permissions["permissions"]):
         raise PermissionError("The training directory must have restricted access.")
 
+    if direct:
+        api_restore(api, target["id"], job, identity)
     for path in sorted(job.glob("complete-*-receipt.json")):
         verified = verify_receipt(api, target["id"], job, path, identity)
         if "pilot_grid" in arm_cfg:
@@ -1080,6 +1195,8 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     )
 
     pilot = "pilot_grid" in arm_cfg
+    if pilot:
+        fetch_images(train_ds.records + sel_ds.records)
     prep_seconds = train_ds.prepare() if pilot else 0
     train_ds.verify_epoch = len(history) + 1
     for epoch in range(len(history) + 1, epochs + 1):
@@ -1141,7 +1258,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
             "best_epoch": best,
         }
         save_start = time.perf_counter()
-        current = publish(
+        current = save_checkpoint(
             api,
             target["id"],
             job,
@@ -1222,7 +1339,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     if hasattr(model, "dispersion_r") and model.dispersion_r() is not None:
         summary_payload["learned_dispersion_r"] = float(model.dispersion_r().detach().cpu().item())
 
-    publish(
+    save_checkpoint(
         api,
         target["id"],
         job,
