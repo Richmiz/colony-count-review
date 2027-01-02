@@ -166,7 +166,37 @@ ABLATION_ARMS = {
 }
 
 
+GRID_PILOTS = {f"p4_grid_v1_{g}": g for g in (16, 32, 64, 128)}
+
+
+def pilot_subset(records, n):
+    """Fixed proportional sample within reference bands, no calibration data."""
+    bands = defaultdict(list)
+    for row in records:
+        y = int(row["reference_count"])
+        bands[0 if y == 0 else 1 if y <= 20 else 2 if y < 100 else 3].append(row)
+    result = []
+    seen = 0
+    for band in sorted(bands):
+        pool = bands[band]
+        seen += len(pool)
+        size = round(n * seen / len(records)) - len(result)
+        result.extend(sorted(pool, key=lambda r: hashlib.sha256(
+            ("grid-v1:" + r["filename"]).encode()).digest())[:size])
+    if len(result) != n:
+        raise ValueError("Insufficient pilot images")
+    return sorted(result, key=lambda r: r["filename"])
+
+
 def get_arm_config(arm_name):
+    if arm_name in GRID_PILOTS:
+        g = GRID_PILOTS[arm_name]
+        return dict(get_arm_config("p4_fit5_block_zip"), arm_name=arm_name,
+                    pilot_grid=g, block_size=GRID//g, epochs=3,
+                    objective="Exact_Block_ZIP_NLL + CountOnly_Poisson",
+                    study_phase="exploratory_grid_pilot_v1",
+                    train_size=512, selection_size=256,
+                    initial_bias=-math.log((1+math.exp(2.5))*(g/16)**2-1))
     if arm_name not in ABLATION_ARMS:
         raise ValueError(f"Unknown Phase 4 ablation arm: {arm_name}")
     arm = ABLATION_ARMS[arm_name]
@@ -271,7 +301,11 @@ def build_arm_model(arm_cfg, pretrained=True):
     if ht == "v3_zip":
         return build_zip_fpn_model(pretrained=pretrained)
     if ht == "block_zip":
-        return build_block_zip_fpn_model(use_nb=False, block_size=arm_cfg["block_size"], pretrained=pretrained)
+        model = build_block_zip_fpn_model(use_nb=False, block_size=arm_cfg["block_size"], pretrained=pretrained)
+        if "pilot_grid" in arm_cfg:
+            import torch
+            torch.nn.init.constant_(model.occ_head.bias, arm_cfg["initial_bias"])
+        return model
     if ht == "block_zinb":
         return build_block_zip_fpn_model(
             use_nb=True,
@@ -574,6 +608,10 @@ def build_datasets_p4(inputs, stage, arm_cfg, base_seed):
 
     from agar_location import training_points
 
+    pilot = "pilot_grid" in arm_cfg
+    if pilot:
+        train_records = pilot_subset(train_records, arm_cfg["train_size"])
+        sel_records = pilot_subset(sel_records, arm_cfg["selection_size"])
     points = training_points(train_records)
     valid_train_indices = [i for i, r in enumerate(train_records) if points[r["filename"]][1] is not None]
     count_only = sorted(r["filename"] for r in train_records if points[r["filename"]][1] is None)
@@ -581,7 +619,12 @@ def build_datasets_p4(inputs, stage, arm_cfg, base_seed):
     cache_dir = Path("/tmp/agar-development-v1-cache")
     cache_dir.mkdir(parents=True, exist_ok=True)
 
+    prepared = {}
+
     def read_letterboxed(row, verify_hash=True):
+        if row["filename"] in prepared:
+            im, xy = prepared[row["filename"]]
+            return im.copy(), None if xy is None else list(xy)
         name = row["filename"]
         cached = cache_dir / f"agar-{name}"
         if cached.is_file():
@@ -709,7 +752,18 @@ def build_datasets_p4(inputs, stage, arm_cfg, base_seed):
             arr = np.asarray(img).copy()
             return torch.from_numpy(arr).permute(2, 0, 1), float(row["reference_count"]), row["filename"]
 
-    return TrainPlatesP4(train_records, base_seed), EvalPlatesP4(sel_records)
+    def prepare():
+        start = time.perf_counter()
+        for j, row in enumerate(train_records + sel_records, 1):
+            prepared[row["filename"]] = read_letterboxed(row, verify_hash=True)
+            if j % 128 == 0:
+                print(f"Grid pilot cache {j}/768 ({time.perf_counter()-start:.1f}s)", flush=True)
+        return time.perf_counter()-start
+
+    train = TrainPlatesP4(train_records, base_seed)
+    if pilot:
+        train.prepare = prepare
+    return train, EvalPlatesP4(sel_records)
 
 
 def evaluate_selection_p4(model, arm_cfg, batches, device, *, collect_block_lams=False):
@@ -816,6 +870,21 @@ def train_epoch_p4(model, arm_cfg, optimizer, batches, device):
 def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     if seed_index not in (0, 1, 2):
         raise ValueError("seed_index must be 0, 1, or 2.")
+    if arm_name == "p4_grid_pilot":
+        import gc
+        results = []
+        for job in GRID_PILOTS:
+            print(f"Exploratory grid pilot: {job}", flush=True)
+            result = run_colab(my_drive, source_hashes, arm_name=job, seed_index=seed_index)
+            metric = result["selection"]["overall"]
+            dense = result["selection"]["by_reference_count"]["100+"]
+            results.append((GRID_PILOTS[job], result["best_epoch"], round(metric["mae"],3),
+                            metric["large_errors"], dense["large_errors"], dense["n"]))
+            gc.collect()
+        print("Grid | Epoch | MAE | Large errors | Dense errors | Dense plates")
+        for row in results:
+            print(" | ".join(map(str, row)), flush=True)
+        return
     arm_cfg = get_arm_config(arm_name)
 
     import google.auth
@@ -847,6 +916,11 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     quota = api.about().get(fields="storageQuota(limit,usage)").execute()["storageQuota"]
 
     seed = SEEDS_V3[seed_index]
+    if "pilot_grid" in arm_cfg:
+        if not quota.get("limit") or "usage" not in quota:
+            raise OSError("Cannot verify free Drive space for grid pilot")
+        if int(quota["limit"])-int(quota["usage"]) < 2*1024**3:
+            raise OSError("Grid pilot needs 2 GiB free headroom before an arm")
     train_ds, sel_ds = build_datasets_p4(inputs, runs / "agar-development-v1", arm_cfg, seed)
 
     config = {
@@ -869,6 +943,10 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
         "gpu": torch.cuda.get_device_name(),
     }
 
+    if "pilot_grid" in arm_cfg:
+        config["train_ids"] = [r["filename"] for r in train_ds.records]
+        config["selection_ids"] = [r["filename"] for r in sel_ds.records]
+        config["script_sha256"] = sha_record(Path(__file__))["sha256"]
     job_name = f"agar-{arm_name.replace('_', '-')}-seed{seed_index}"
     job = runs / job_name
     job.mkdir(exist_ok=True)
@@ -884,7 +962,10 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
         raise PermissionError("The training directory must have restricted access.")
 
     for path in sorted(job.glob("complete-*-receipt.json")):
-        verify_receipt(api, target["id"], job, path, identity)
+        verified = verify_receipt(api, target["id"], job, path, identity)
+        if "pilot_grid" in arm_cfg:
+            print(f"Verified existing pilot {job_name}", flush=True)
+            return read_json(artifact(job, verified, "summary.json"))
         print(f"p4_ablation_verified: {job.name}. Existing artifacts passed read-back.")
         return
 
@@ -909,6 +990,8 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
 
     current = latest_verified(api, target["id"], job, identity)
     history = []
+    if "pilot_grid" in arm_cfg and not current and any(job.glob("epoch-*-receipt.json")):
+        raise RuntimeError("Pilot checkpoint identity mismatch. Restore the matching runtime and code.")
     if current:
         state = torch.load(artifact(job, current, "state.pt"), map_location="cpu", weights_only=True)
         if state["identity"] != identity or state["epoch"] != current["completed_epochs"] or state["epoch"] > epochs:
@@ -933,6 +1016,8 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
         sel_ds, batch_size=arm_cfg["batch_size"], shuffle=False, num_workers=2, pin_memory=True,
     )
 
+    pilot = "pilot_grid" in arm_cfg
+    prep_seconds = train_ds.prepare() if pilot else 0
     train_ds.verify_epoch = len(history) + 1
     for epoch in range(len(history) + 1, epochs + 1):
         t0 = time.perf_counter()
@@ -948,7 +1033,19 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
         )
         print(f"[{job_name}] Training epoch {epoch}/{epochs} on {identity['gpu']}...", flush=True)
         loss, diag = train_epoch_p4(model, arm_cfg, optimizer, train_loader, device)
-        selected = evaluate_selection_p4(model, arm_cfg, sel_loader, device)
+        train_end = time.perf_counter()
+        if pilot:
+            selected = []
+            model.eval()
+            with torch.inference_mode():
+                for imgs, truth, names in sel_loader:
+                    pred = model.rates(normalize_batch(imgs, device)).sum((1, 2)).cpu().tolist()
+                    if not all(map(math.isfinite, pred)):
+                        raise ValueError("Nonfinite grid predictions")
+                    selected.extend(dict(filename=n, reference_count=int(y), predicted_count=c)
+                                    for n,y,c in zip(names, truth.tolist(), pred))
+        else:
+            selected = evaluate_selection_p4(model, arm_cfg, sel_loader, device)
         mae = mean(abs(r["predicted_count"] - r["reference_count"]) for r in selected)
         large = sum(abs(r["predicted_count"] - r["reference_count"]) >= max(5.0, 0.20 * r["reference_count"]) for r in selected)
         elapsed = time.perf_counter() - t0
@@ -962,6 +1059,9 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
                 **diag,
             }
         )
+        if pilot:
+            history[-1].update(train_s=train_end-t0, validation_s=elapsed-(train_end-t0),
+                               prepare_s=prep_seconds if epoch==train_ds.verify_epoch else 0)
         best = min(history, key=lambda item: (item["selection_mae"], item["epoch"]))["epoch"]
         scheduler.step()
 
@@ -977,6 +1077,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
             "history": history,
             "best_epoch": best,
         }
+        save_start = time.perf_counter()
         current = publish(
             api,
             target["id"],
@@ -989,6 +1090,8 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
             },
             epoch,
         )
+        if pilot:
+            print(f"Train {train_end-t0:.1f}s | validation {elapsed-(train_end-t0):.1f}s | verified save {time.perf_counter()-save_start:.1f}s", flush=True)
         extra_str = f", r={diag['dispersion_r']:.2f}" if "dispersion_r" in diag else ""
         print(
             f"[{job_name}] Epoch {epoch}/{epochs} verified ({elapsed:.1f}s). "
@@ -1012,7 +1115,7 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
     model.load_state_dict(selected_state["model"])
 
     overdispersion_report = None
-    if arm_cfg["head_type"] == "block_zip":
+    if arm_cfg["head_type"] == "block_zip" and not pilot:
         selected, block_lams = evaluate_selection_p4(model, arm_cfg, sel_loader, device, collect_block_lams=True)
         sel_points = _index_selection_points(sel_ds.records)
         bs = int(arm_cfg["block_size"])
@@ -1069,5 +1172,8 @@ def run_colab(my_drive, source_hashes, *, arm_name, seed_index=0):
         },
         epochs,
     )
+    if pilot:
+        print(f"Verified pilot {job_name}", flush=True)
+        return summary_payload
     print(json.dumps({"selection": report, "overdispersion": overdispersion_report}, indent=2), flush=True)
     print(f"p4_ablation_verified: {job.name}. Stage 4B/4C arm complete.", flush=True)
